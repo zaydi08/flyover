@@ -47,7 +47,7 @@ def stft_power(
     return out, freqs[keep]
 
 
-def noise_floor(power: np.ndarray, times: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+def noise_floor(power: np.ndarray, times: np.ndarray, freqs: np.ndarray, time_s: float = NOISE_TIME_S) -> np.ndarray:
     """Noise power from medians over small time-by-pitch tiles, interpolated.
 
     Medians across pitch ignore narrow tones, so a plane that hums at a steady
@@ -56,7 +56,7 @@ def noise_floor(power: np.ndarray, times: np.ndarray, freqs: np.ndarray) -> np.n
     """
     nt, nf = power.shape
     dt = times[1] - times[0] if nt > 1 else 1.0
-    bt = min(max(int(round(NOISE_TIME_S / dt)), 1), nt)
+    bt = min(max(int(round(time_s / dt)), 1), nt)
     bf = min(max(int(round(NOISE_BAND_HZ / (freqs[1] - freqs[0]))), 1), nf)
     te = np.linspace(0, nt, max(nt // bt, 1) + 1).astype(int)
     fe = np.linspace(0, nf, max(nf // bf, 1) + 1).astype(int)
