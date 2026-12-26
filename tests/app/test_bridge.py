@@ -141,3 +141,25 @@ def test_a_traced_box_the_search_cannot_use_says_so(monkeypatch, fits):
     b._session = Session()
     trace = b.trace({"id": "a"})["trace"]
     assert trace["ok"] is fits and ("Can't be used" in trace.get("error", "")) is not fits
+
+
+def test_the_sound_that_could_be_heard_goes_to_the_search(monkeypatch):
+    class Session:
+        duration_s = 60
+
+        def audible(self):
+            return {"t0_s": 0, "dt_s": 5, "jet": [1], "propeller": [2]}
+
+    seen = {}
+
+    class Keeps(Engine):
+        def locate(self, request, flyovers, progress):
+            seen.update(request)
+            return {"cell_m": 200, "cells": [], "spread": 1}
+
+    monkeypatch.setattr(module, "load_engine", lambda: Keeps(None))
+    b = Bridge()
+    b._session = Session()
+    b.locate(ROUGH, DAYTON, [{"id": "a", "kind": "jet"}], [], None)
+    wait_for(b, "done")
+    assert seen["audible"]["jet"] == [1]

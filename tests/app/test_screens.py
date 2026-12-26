@@ -3,6 +3,8 @@
 FLYOVER_CHROMIUM can point at a browser to use instead of Playwright's own.
 """
 
+import base64
+import json
 import math
 import os
 import shutil
@@ -372,3 +374,67 @@ def test_a_box_that_cannot_be_used_keeps_the_search_off(page, tmp_path):
     assert "None of these" in page.locator("#locate-why").inner_text()
     page.select_option("#unedited", "yes")
     assert page.locator("#boxes .bad").count() == 0
+
+
+def test_jets_have_their_own_picture_and_boxes(page, tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    path = tmp_path / "quiet.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(2 * 8000 * 60))
+    asked, posted = [], []
+    gram = {
+        "image": base64.b64encode(bytes(400)).decode(),
+        "rows": 20,
+        "cols": 20,
+        "t0_s": 0,
+        "dt_s": 3,
+        "duration_s": 60,
+    }
+
+    def picture(route):
+        band = json.loads(route.request.post_data)[3]
+        asked.append(band)
+        low, high = {"propeller": (20, 1000), "jet": (1000, 5000)}[band]
+        route.fulfill(json={"ok": True, **gram, "f0_hz": low, "df_hz": (high - low) / 20})
+
+    def traced(route):
+        box = json.loads(route.request.post_data)[0]
+        posted.append(box)
+        points = [[box["t_start_s"], box["f_high_hz"], 1], [box["t_end_s"], box["f_low_hz"], 1]]
+        route.fulfill(json={"ok": True, "trace": {"ok": True, "points": points, "warnings": []}})
+
+    edges = {"t_start_s": 10, "t_end_s": 40, "f_low_hz": 2000, "f_high_hz": 3500}
+    recording = {"name": "a.wav", "sample": False, "duration_s": 60, "jets": True}
+    page.route("**/api/open_path", lambda r: r.fulfill(json={"ok": True, "recording": recording}))
+    page.route("**/api/spectrogram", picture)
+    page.route("**/api/trace", traced)
+    page.route("**/api/cuts", lambda r: r.fulfill(json={"ok": True, "cuts": [], "maybe": []}))
+    finds = [{"time_s": 25, "confidence": "likely", "kind": "jet", "box": edges}]
+    page.route("**/api/suggest", lambda r: r.fulfill(json={"ok": True, "finds": finds}))
+    page.check("#permission")
+    page.evaluate("path => window.flyoverDrop(path)", str(path))
+    page.fill("#date", "2026-12-23")
+    page.fill("#time", "15:00")
+    page.fill("#place", "Phoenix, AZ")
+    page.locator("#place-list li").first.click()
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.click("#to-flyovers")
+    drag(page, (200, 60), (500, 120))
+    assert "Likely jet at" in page.locator("#finds li").inner_text()
+    page.locator("#finds li").get_by_text("Add").click()
+    page.wait_for_function("document.querySelectorAll('#boxes tbody tr').length === 2")
+    assert page.locator("input[name=band][value=jet]").is_checked() and asked[-1] == "jet"
+    assert [b["kind"] for b in posted] == ["propeller", "jet"]
+    assert (posted[1]["f_low_hz"], posted[1]["f_high_hz"]) == (2000, 3500)
+    assert posted[1]["flyover"] == "B"  # the same moments, but another kind of plane
+    low = page.locator("#boxes tr:not(.selected) input").nth(2)
+    low.click()  # a box in the other band brings its picture back, and keeps its own pitch limits
+    page.wait_for_function("document.querySelector('input[name=band][value=propeller]').checked")
+    assert posted[0]["f_high_hz"] <= 1000
+
+
+def test_the_version_is_on_screen(page):
+    page.wait_for_selector("#version:not(:empty)")
+    assert page.locator("#version").inner_text() == "Version 3"

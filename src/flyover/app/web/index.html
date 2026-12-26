@@ -11,7 +11,7 @@
 </head>
 <body>
 <nav id="rail" aria-label="Steps">
-  <h1>Flyover</h1>
+  <h1>Flyover <small id="version"></small></h1>
   <ol>
     <li><button data-step="recording" aria-current="step"><b>Recording</b><small id="sum-recording">None open</small></button></li>
     <li><button data-step="hints" disabled><b>Time and place</b><small id="sum-hints"></small></button></li>
@@ -121,7 +121,11 @@
     <div><h2>Box each flyover</h2>
       <p>Drag around a line that slopes down from left to right. That fall in pitch is a plane passing.</p></div>
     <div class="tools">
-      <label class="field inline">Up to<select id="fmax"><option value="250">250 Hz</option><option value="500">500 Hz</option><option value="0" selected>All</option></select></label>
+      <div class="segments small" id="band" hidden>
+        <label><input type="radio" name="band" value="propeller" checked><span>Propeller planes</span></label>
+        <label><input type="radio" name="band" value="jet"><span>Jets</span></label>
+      </div>
+      <label class="field inline" id="fmax-row">Up to<select id="fmax"><option value="250">250 Hz</option><option value="500">500 Hz</option><option value="0" selected>All</option></select></label>
       <button type="button" id="zoom-out" aria-label="Zoom out">−</button><button type="button" id="zoom-in" aria-label="Zoom in">+</button>
       <button type="button" id="zoom-fit">Whole recording</button>
       <button type="button" id="add-cut" aria-pressed="false">Mark a cut</button>

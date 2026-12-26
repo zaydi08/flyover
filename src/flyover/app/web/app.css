@@ -43,6 +43,7 @@ input[type=checkbox] { width: 16px; height: 16px; margin: 1px 0 0; accent-color:
 /* ---- step rail */
 #rail { display: flex; flex-direction: column; gap: 18px; padding: 20px 12px; border-right: 1px solid var(--line); min-height: 0; }
 #rail h1 { font-size: 17px; font-weight: 700; padding: 0 10px; }
+#rail h1 small { display: block; font-weight: 400; }
 #rail li button { width: 100%; display: grid; gap: 1px; text-align: left; border: 0; background: none; padding: 8px 10px; white-space: normal; }
 #rail li button:hover:not(:disabled) { background: var(--panel); }
 #rail li button[aria-current] { background: var(--panel); box-shadow: inset 3px 0 var(--accent); }

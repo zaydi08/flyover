@@ -81,11 +81,12 @@ async function opened(answer) {
   for (const id of ['hints', 'flyovers', 'result']) $(`#sum-${id}`).textContent = '';
   $('#sample-note').hidden = !r.sample;
   fillHints(answer);
-  gram.boxes = answer.boxes ?? [];
+  gram.boxes = (answer.boxes ?? []).map((b) => ({ kind: 'propeller', ...b }));
   gram.cuts = [];
   listFinds(null);
   $('#unedited').value = r.sample ? 'yes' : '';
-  $('#fmax').value = '0';
+  gram.hooks.band('propeller');
+  $('#band').hidden = !state.recording.jets;
   listBoxes(); listCuts();
   go('hints');
   await check();
@@ -345,7 +346,8 @@ function listStates() {
 // ---------------------------------------------------------------- 3. flyovers
 
 const gram = new Spectrogram($('#gram'), $('#overview'), {
-  load: (t0, t1, columns) => call('spectrogram', t0, t1, columns),
+  load: (t0, t1, columns, band) => call('spectrogram', t0, t1, columns, band),
+  band: (band) => { pick('band', band); $('#fmax').value = '0'; $('#fmax-row').hidden = band === 'jet'; },
   sharper: () => !state.recording?.sample,
   changed: attempt(async (box) => { stale(); listBoxes(); await trace(box); }),
   selected: () => listBoxes(),
@@ -379,6 +381,9 @@ function trouble(box) {
 }
 const usable = () => gram.boxes.filter((b) => trouble(b) === '');
 
+/** Select a box from the table, and show the band it is in. */
+const choose = attempt(async (box) => { gram.select(box.id); await gram.setBand(box.kind); });
+
 let redrawing = false;
 function listBoxes() {
   const names = [...new Set(gram.boxes.map((b) => b.flyover))].sort();
@@ -392,7 +397,7 @@ function listBoxes() {
   const free = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((c) => !names.includes(c));
   const cell = (box, key, label, digits) => h('input', {
     type: 'number', value: box[key].toFixed(digits), step: digits ? 0.1 : 1, 'aria-label': label, 'data-cell': box.id + key,
-    onfocus: () => { if (gram.selected !== box.id) gram.select(box.id); },
+    onfocus: () => { if (gram.selected !== box.id) choose(box); },
     onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); },
     onblur: (e) => {
       const value = e.target.valueAsNumber;
@@ -402,7 +407,7 @@ function listBoxes() {
   });
   const rows = [...gram.boxes].sort((a, b) => a.t_start_s - b.t_start_s).map((box) => {
     const bad = trouble(box);
-    return h('tr', { className: box.id === gram.selected ? 'selected' : '', onclick: (e) => { if (!e.target.closest('input, select, button')) gram.select(box.id); } },
+    return h('tr', { className: box.id === gram.selected ? 'selected' : '', onclick: (e) => { if (!e.target.closest('input, select, button')) choose(box); } },
       h('td', {}, h('select', { 'aria-label': 'Plane', onchange: (e) => { box.flyover = e.target.value; gram.hooks.changed(box); } },
         [...names, free].filter(Boolean).map((n) => h('option', { value: n, selected: n === box.flyover }, n)))),
       h('td', {}, cell(box, 't_start_s', 'Start, seconds', 1), ' to ', cell(box, 't_end_s', 'End, seconds', 1)),
@@ -443,10 +448,10 @@ function listFinds(finds) {
   if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed. Jets are mostly missed, because they make a rushing noise rather than a steady tone, and faint planes can be missed too. Without a tone that falls as a plane passes, Flyover cannot find the spot. If you see a line that slopes down, box it.');
   const rest = (f) => listFinds(finds.filter((x) => x !== f));
   $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), h('ul', { className: 'chips' }, finds.map((f) => {
-    const { box } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
-    return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'} at ${clock(f.time_s)}`,
-      h('button', { type: 'button', className: 'plain', onclick: () => gram.show(middle - half, middle + half) }, 'Look'),
-      h('button', { type: 'button', className: 'plain', onclick: () => { gram.accept(box); gram.show(middle - half, middle + half); rest(f); } }, 'Add'),
+    const { box, kind = 'propeller' } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
+    return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'}${kind === 'jet' ? ' jet' : ''} at ${clock(f.time_s)}`,
+      h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { await gram.setBand(kind); gram.show(middle - half, middle + half); }) }, 'Look'),
+      h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { rest(f); await gram.setBand(kind); gram.accept(box, kind); gram.show(middle - half, middle + half); }) }, 'Add'),
       h('button', { type: 'button', className: 'plain', 'aria-label': `Dismiss the find at ${clock(f.time_s)}`, onclick: () => rest(f) }, '×'));
   })));
 }
@@ -467,6 +472,7 @@ $('#zoom-in').addEventListener('click', () => {
 });
 $('#zoom-out').addEventListener('click', () => gram.zoom(1 / 0.6));
 $('#zoom-fit').addEventListener('click', () => gram.show(0, gram.duration));
+for (const r of document.querySelectorAll('input[name=band]')) r.addEventListener('change', attempt(() => gram.setBand(r.value)));
 $('#fmax').addEventListener('change', (e) => gram.setTop(Number(e.target.value)));
 
 function refreshLocate() {
@@ -550,9 +556,10 @@ async function showResult(r) {
     'On real recordings this search has been sure of places more than 1,000 km from the right one. ',
     r.chance ? 'Flights from wrong dates fit this sound about as well.' : 'It cannot yet compare its answer with wrong dates, which would show a chance match.');
   const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
+  const quiet = r.silence && h('p', { id: 'silence' }, `${rough(r.silence.minutes)} minutes without a plane also counted against places where one should have been heard${r.silence.changed ? ', and that changed the first place' : ''}.`);
   const stats = h('dl', { className: 'stats' },
     h('div', {}, h('dt', {}, '50% region'), h('dd', {}, area(0.5))), h('div', {}, h('dt', {}, '90% region'), h('dd', {}, area(0.9))));
-  const sections = [verdict, doubt, ...warnings, !nothing && trusted && h('section', {}, stats,
+  const sections = [verdict, doubt, quiet, ...warnings, !nothing && trusted && h('section', {}, stats,
     r.spread >= 0.05 && h('p', {}, `There is a ${percent(r.spread)} chance it is somewhere else in the area entirely.`),
     h('p', {}, r.simulated ? 'These figures come from a simulation and say nothing about accuracy on real recordings.' : 'Treat the spot as a lead to check, not an answer.'))].filter(Boolean);
 
@@ -643,6 +650,7 @@ for (const e of document.querySelectorAll('input[name=region]')) e.addEventListe
 
 const started = call('start').then((info) => {
   state.hasEngine = info.has_engine;
+  $('#version').textContent = `Version ${info.version}`;
   state.stateNames = Object.fromEntries(info.states.map((x) => [x.code, x.name]));
   $('#state').append(...info.states.map((x) => h('option', { value: x.code }, x.name)));
   $('#samples').replaceChildren(...info.samples.map((x) => h('li', {}, h('button', { type: 'button', onclick: () => openSample(x.id) }, x.title))));

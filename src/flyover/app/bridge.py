@@ -15,6 +15,7 @@ import logging
 import threading
 from pathlib import Path
 
+from .. import __version__
 from . import inputs
 from .outlook import outlook
 from .regions import add_regions
@@ -62,6 +63,7 @@ def load_audio():
     return AudioSession
 
 
+BANDS = {"propeller": (20, 1000), "jet": (1000, 5000)}  # Hz, as in web/spectrogram.js
 TOO_WEAK = "Can't be used: this line is too short or too faint to measure. Box a longer, clearer one."
 
 
@@ -72,6 +74,12 @@ def load_engine():
     except ImportError:
         return None
     return api if api.available() else None
+
+
+def hears_jets(session):
+    """Whether the sound was loaded finely enough to show the pitches where jets are heard."""
+    rate = getattr(getattr(session, "recording", None), "rate", 0)
+    return rate * 0.45 > 2 * BANDS["jet"][0]
 
 
 def finished(result):
@@ -100,6 +108,7 @@ class Bridge:
         states = [{"code": s["code"], "name": s["name"]} for s in inputs.states().values()]
         samples = [{"id": i, "title": self._read_sample(i)["title"]} for i in SAMPLES]
         return {
+            "version": __version__.split(".")[0],
             "states": states,
             "samples": samples,
             "has_audio": load_audio() is not None,
@@ -134,7 +143,7 @@ class Bridge:
         info = session.info()
         with self._lock:
             self._session, self._sample = session, None
-        return {"recording": {"name": path.name, "sample": False, **info}}
+        return {"recording": {"name": path.name, "sample": False, "jets": hears_jets(session), **info}}
 
     def _read_sample(self, name):
         if name not in SAMPLES:
@@ -193,11 +202,12 @@ class Bridge:
     # ------------------------------------------------------------ sound
 
     @answer
-    def spectrogram(self, t0, t1, columns):
+    def spectrogram(self, t0, t1, columns, band="propeller"):
         if self._sample:
             image = gzip.decompress((WEB / "sample" / f"{self._sample['id']}.gram.gz").read_bytes())
             return pack_image(image, self._sample["spectrogram"])
-        s = self._need_session().spectrogram(t0_s=t0, t1_s=t1, fmin_hz=20, fmax_hz=1000, max_cols=int(columns))
+        low, high = BANDS[band]
+        s = self._need_session().spectrogram(t0_s=t0, t1_s=t1, fmin_hz=low, fmax_hz=high, max_cols=int(columns))
         image = s.pop("image")
         return pack_image(image.tobytes(), {**s, "rows": image.shape[0], "cols": image.shape[1]})
 
@@ -273,6 +283,7 @@ class Bridge:
             raise Refused("The search is still being built, so this recording cannot be located yet.")
         if not flyovers:
             raise Refused("Box at least one flyover first.")
+        session = self._session
         job = {"state": "running", "progress": 0.0, "cancel": threading.Event()}
 
         def report(share, stage="Searching past flights"):
@@ -282,6 +293,10 @@ class Bridge:
 
         def work():
             try:
+                measure = getattr(session, "audible", None)
+                if measure:  # how loud a plane had to be, so that silence can count
+                    report(0.0, "Measuring what could be heard")
+                    request["audible"] = measure()
                 job["result"] = finished(engine.locate(request, flyovers, report))
                 job["state"] = "done"
             except InterruptedError:
