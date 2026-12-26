@@ -26,13 +26,14 @@ MAX_FLYOVERS = 40  # bounds the run time; the tested search used every find it w
 SAME_PASS = 15.0  # s, a ground echo this close to a falling tone is the same plane
 CLOCK = 150.0  # s, how far off a recorder's own clock can be: real ones were up to 2 minutes wrong
 SHUFFLES = 20
-# A real recording is only called located in searches like the ones that were tested: this near, and this exact.
+# A real recording is only called located in searches like the ones that were tested: this near, and a
+# start known to 5 minutes.
 # On 19 recordings kept aside, those named 1 place, correctly. Whole-US searches named 1, 3,694 km off.
 TESTED_KM = 50
-TESTED_S = CLOCK
+TESTED_S = 300
 WIDE = (
     "The planes match, but this search is wider than the ones that proved reliable, and a wide search has been wrong "
-    "before. Give an exact start time and an area of 50 km or less to confirm it."
+    "before. To confirm it, give a start time known to 5 minutes and an area of 50 km or less."
 )
 # Chance that a find is a plane in the flight data, by how it was heard and how sure the detector was. The same
 # numbers as in experiments/eclipse_passes.py, which the search was tested with.

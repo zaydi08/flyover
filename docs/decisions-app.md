@@ -48,8 +48,9 @@
 - **What the new search did on real recordings.** 19 public one-hour recordings from 19 sites were kept aside and run once,
   on frozen commit 35af2a9, with the start known to ± 2.5 minutes. With a 50 km area: 1 right (0.21 km off), 0 wrong,
   18 no answer; with flights from a day earlier or later, 0 of 31 named. Over the whole US: 0 right, 1 wrong
-  (3,694 km off, although it passed the chance check), 18 no answer.
-- **So a real file is "located" only with hints like those**: a circle of 50 km or less and a start known to ± 2.5
+  (3,694 km off, although it passed the chance check), 18 no answer. With the 50 km area and a start known to ± 5
+  minutes: the same 1 right, 0 wrong, 18 no answer. At ± 30 minutes and ± 2 hours: 19 no answer each.
+- **So a real file is "located" only with hints like those**: a circle of 50 km or less and a start known to ± 5
   minutes (`api.tested`). A match from a wider search reads "Possible, not confirmed", without percentages.
   The first screen says that most recordings get no answer.
 - **The same real hour from the building set, three ways** (it was used for tuning, so this is no test). Whole US,

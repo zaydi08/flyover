@@ -260,7 +260,7 @@ function sizes(answer) {
   const tip = saving && saving.factor >= 3 && (saving.detail === 'time'
     ? `Knowing the exact start time would shrink this search the most, about ${number(saving.factor)} times.`
     : `Knowing the place to within 50 km would shrink this search the most, about ${number(saving.factor)} times.`);
-  const loose = !state.recording?.sample && answer.tested === false && 'With these hints, Flyover can only show possible places. To confirm one, it needs the exact start and an area of 50 km or less.';
+  const loose = !state.recording?.sample && answer.tested === false && 'With these hints, Flyover can only show possible places. To confirm one, it needs a start time known to 5 minutes and an area of 50 km or less.';
   $('#saving').textContent = [...request.warnings, loose || tip].filter(Boolean).join(' ');
 }
 

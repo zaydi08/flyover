@@ -70,6 +70,7 @@ def test_a_real_file_is_only_located_with_hints_like_the_tested_ones(monkeypatch
     wide = {**request()["area"], "radius_km": 100}
     assert run(request(), simulated=True)["verdict"] == "located"
     assert run(request(windows=exact), simulated=False)["verdict"] == "located"
+    assert run(request(windows=[window("2026-12-23T16:00", 10 / 60)]), simulated=False)["verdict"] == "located"
     for loose in ({}, {"windows": exact, "area": wide}, {"windows": exact, "area": {"kind": "country"}}):
         held = run(request(**loose), simulated=False)
         assert held["verdict"] == "possible" and held["reason"] == api.WIDE
