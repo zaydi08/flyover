@@ -14,9 +14,13 @@ dependencies = ["numpy", "scipy", "numba", "pyarrow"]
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
 data = ["rasterio"]
+app = ["pywebview>=6.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"flyover.app" = ["web/**"]
 
 [tool.ruff]
 line-length = 120

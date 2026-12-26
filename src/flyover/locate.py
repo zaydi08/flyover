@@ -240,7 +240,8 @@ class Locator:
         a90, lev = area(0.9)
         order = np.argsort(-(w / (self.speed[hyp[use, 0]] if one else 1)))
         ans = Answer(
-            la[order], lo[order], (w / total)[order], hyp[use][order], (1 / q)[order], a50, a90, none / total, lev / total
+            la[order], lo[order], (w / total)[order], hyp[use][order], (1 / q)[order],
+            a50, a90, none / total, lev / total
         )  # fmt: skip
         if probe is None:
             return ans

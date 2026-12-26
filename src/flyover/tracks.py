@@ -112,7 +112,8 @@ def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP) -> Nodes:
     speed = np.hypot(o[4], o[5])
     keep = (speed > 15) & (speed < 220)  # taxiing and bad velocities
     return Nodes(
-        o[0][keep], np.radians(o[1][keep]), np.radians(o[2][keep]), *(o[i][keep].astype(np.float32) for i in range(3, 7)),
+        o[0][keep], np.radians(o[1][keep]), np.radians(o[2][keep]),
+        *(o[i][keep].astype(np.float32) for i in range(3, 7)),
         np.concatenate([p[2] for p in parts])[keep], np.concatenate([p[1] for p in parts])[keep],
         np.concatenate(icaos), np.concatenate(types), epoch0,
     )  # fmt: skip
