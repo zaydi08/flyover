@@ -44,13 +44,27 @@ async function map(id) {
 $('#permission').addEventListener('change', (e) => { $('#choose').disabled = !e.target.checked; });
 $('#choose').addEventListener('click', attempt(async () => {
   const answer = await call('choose_file', $('#permission').checked);
-  if (!answer.cancelled) await opened(answer);
+  if (!answer.cancelled) await openFile(answer.path);
 }));
 // The app window reports the path of a dropped file here; the page itself never sees paths.
 window.flyoverDrop = attempt(async (path) => {
   go('recording');
-  await opened(await call('open_path', path, $('#permission').checked));
+  await openFile(path);
 });
+async function openFile(path) {
+  const started = Date.now();
+  // A video kept in iCloud is fetched by macOS the moment it is read, which can take far longer than reading it.
+  const say = () => {
+    const s = Math.round((Date.now() - started) / 1000);
+    $('#opening').textContent = `Reading the sound of ${path.split(/[\\/]/).pop()}${s ? `, ${s} s` : ''}.${s > 8 ? ' If the file is in iCloud, your Mac is downloading it first.' : ''}`;
+  };
+  say();
+  const timer = setInterval(say, 1000);
+  $('#choose').disabled = true;
+  try {
+    await opened(await call('open_path', path, $('#permission').checked));
+  } finally { clearInterval(timer); $('#opening').textContent = ''; $('#choose').disabled = !$('#permission').checked; }
+}
 for (const kind of ['dragenter', 'dragover', 'dragleave', 'drop']) {
   document.addEventListener(kind, (e) => {
     e.preventDefault();
@@ -79,10 +93,7 @@ async function opened(answer) {
   await Promise.all(gram.boxes.map(trace));
   if (!r.sample) suggestPlanes(r);
   // Looking for cuts can take a while, so it must not hold up the picture.
-  const { cuts } = await call('cuts');
-  if (state.recording !== r) return;
-  gram.cuts = [...new Set([...gram.cuts, ...cuts])].sort((a, b) => a - b);
-  listCuts();
+  cutCheck = r.sample ? null : lookForCuts(r);
 }
 
 // ---------------------------------------------------------------- 2. time and place
@@ -364,7 +375,7 @@ function listBoxes() {
   $('#sum-flyovers').textContent = names.length ? `${names.length} boxed` : '';
   refreshLocate();
   if (!gram.boxes.length) {
-    return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. Two or more flyovers narrow the spot far better than one.'));
+    return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. Three or more flyovers narrow the spot far better than one.'));
   }
   // A trace can finish while someone is typing, so a half-typed number survives the redraw.
   const active = document.activeElement?.dataset?.cell, typed = document.activeElement?.value;
@@ -386,7 +397,7 @@ function listBoxes() {
         [...names, free].filter(Boolean).map((n) => h('option', { value: n, selected: n === box.flyover }, n)))),
       h('td', {}, cell(box, 't_start_s', 'Start, seconds', 1), ' to ', cell(box, 't_end_s', 'End, seconds', 1)),
       h('td', {}, cell(box, 'f_low_hz', 'Lowest pitch, Hz', 0), ' to ', cell(box, 'f_high_hz', 'Highest pitch, Hz', 0)),
-      h('td', { className: t && !t.ok ? 'bad' : '' }, !t ? 'Tracing…' : t.ok ? (t.warnings?.[0] ?? 'Curve found') : t.error),
+      h('td', { className: t && !t.ok ? 'bad' : '' }, !t ? 'Tracing…' : t.ok ? (t.warnings?.[0] ?? (gram.cuts.some((c) => box.t_start_s < c && c < box.t_end_s) ? 'Curve found, but there may be a cut inside this box' : 'Curve found')) : t.error),
       h('td', {}, h('button', { type: 'button', className: 'plain', onclick: () => gram.remove(box.id) }, 'Remove')));
   });
   redrawing = true;
@@ -395,6 +406,18 @@ function listBoxes() {
   redrawing = false;
   const again = active && $(`[data-cell="${active}"]`);
   if (again) { again.value = typed; again.focus(); }
+}
+
+let cutCheck = null; // settles when the current file has been checked for cuts
+async function lookForCuts(recording) {
+  $('#cut-check').textContent = 'Checking the recording for cuts. You can box planes meanwhile.';
+  try {
+    const { cuts, maybe = [] } = await call('cuts');
+    if (state.recording !== recording) return;
+    gram.cuts = [...new Set([...gram.cuts, ...cuts])].sort((a, b) => a - b);
+    listCuts(); listBoxes();
+    $('#cut-check').textContent = maybe.length ? `The background changes suddenly at ${maybe.slice(0, 4).map(clock).join(', ')}${maybe.length > 4 ? ` and ${maybe.length - 4} more moments` : ''}. That is often just wind. If the video was edited there, mark a cut.` : '';
+  } catch (e) { if (state.recording === recording) $('#cut-check').textContent = ''; throw e; }
 }
 
 /** Finds are often wrong, so each waits for the person and none is searched on its own. */
@@ -407,7 +430,7 @@ async function suggestPlanes(recording) {
 function listFinds(finds) {
   if (!finds) return $('#finds').replaceChildren();
   if (!finds.length && state.recording.duration_s < 12) return $('#finds').replaceChildren(`This recording is ${Math.round(state.recording.duration_s)} seconds long, which is too short to measure a passing plane. Use one that keeps going while the plane comes and goes.`);
-  if (!finds.length) return $('#finds').replaceChildren('No plane was found automatically. Faint planes are often missed, so look for a line that slopes down and box it.');
+  if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane was heard in this recording. '), 'Flyover compares plane sounds with flight data, so without one it cannot find the spot. Faint planes can be missed: if you see a line that slopes down, box it.');
   const rest = (f) => listFinds(finds.filter((x) => x !== f));
   $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), h('ul', { className: 'chips' }, finds.map((f) => {
     const { box } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
@@ -448,17 +471,35 @@ function refreshLocate() {
   $('#locate-why').textContent = why;
 }
 
+/** ": 12% of 4.0 GB, about 6 min left" */
+function pace(share, from, since, size) {
+  const seconds = (Date.now() - since) / 1000, gone = share - from;
+  const left = seconds > 5 && gone > 0 ? ((1 - share) * seconds) / gone : null;
+  const one = state.estimate?.download_days?.length === 1 && size;
+  return `: ${Math.floor(share * 100)}%${one ? ` of ${(size / 1e9).toFixed(1)} GB` : ''}${left == null ? '' : left < 90 ? `, about ${Math.ceil(left / 5) * 5} s left` : `, about ${Math.ceil(left / 60)} min left`}`;
+}
+
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const locate = attempt(async () => {
   const [time, place] = hints();
   const boxes = gram.boxes.filter((b) => gram.traces[b.id]?.ok).map((b) => ({ ...b, points: gram.traces[b.id].points }));
   const unedited = { yes: true, no: false }[$('#unedited').value] ?? null;
-  let job = await call('locate', time, place, boxes, gram.cuts, unedited);
+  const size = state.estimate?.download_bytes, recording = state.recording;
+  if (cutCheck && !unedited) { // the search must know the cuts, unless the person says there are none
+    $('#stage').textContent = 'Finishing the check for cuts'; $('#busy progress').removeAttribute('value'); $('#busy').hidden = false;
+    let stop;
+    const cancelled = new Promise((resolve) => { stop = () => resolve(true); $('#cancel').addEventListener('click', stop); });
+    const quit = await Promise.race([cutCheck.catch(() => false), cancelled]);
+    $('#cancel').removeEventListener('click', stop); $('#busy').hidden = true;
+    if (quit || state.recording !== recording) return;
+  }
+  let job = await call('locate', time, place, boxes, gram.cuts, unedited), since = Date.now(), stage = null, from = 0;
   $('#busy').hidden = job.state !== 'running';
   try {
     while (job.state === 'running') {
       $('#busy progress').value = job.progress;
-      $('#stage').textContent = job.stage ?? 'Searching past flights';
+      if (job.stage !== stage) { stage = job.stage; since = Date.now(); from = job.progress; }
+      $('#stage').textContent = `${stage ?? 'Searching past flights'}${stage?.startsWith('Downloading') ? pace(job.progress, from, since, size) : ''}`;
       await pause(250);
       job = await call('progress');
     }

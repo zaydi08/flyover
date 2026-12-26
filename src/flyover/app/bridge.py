@@ -107,7 +107,7 @@ class Bridge:
     def choose_file(self, permission):
         self._need_permission(permission)
         path = self._pick_file() if self._pick_file else None
-        return self._open(path) if path else {"cancelled": True}
+        return {"path": path} if path else {"cancelled": True}
 
     @answer
     def open_path(self, path, permission):
@@ -202,8 +202,13 @@ class Bridge:
     def cuts(self):
         """Likely edits, in seconds. Slow on long files, so the page asks after showing the picture."""
         if self._sample:
-            return {"cuts": []}
-        return {"cuts": [c["time_s"] for c in self._need_session().cuts()]}
+            return {"cuts": [], "maybe": []}
+        found = self._need_session().cuts()
+        # One weak sign is usually wind or a passing car, so only stronger finds may separate flyovers.
+        return {
+            "cuts": [c["time_s"] for c in found if c["confidence"] == "likely"],
+            "maybe": [c["time_s"] for c in found if c["confidence"] != "likely"],
+        }
 
     @answer
     def suggest(self):

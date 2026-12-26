@@ -410,22 +410,27 @@ def search(request, events, letters, path) -> dict:
         "area50_km2": answers[0].area50 if len(used) == 1 else None,
         "area90_km2": answers[0].area90 if len(used) == 1 else None,
     }  # fmt: skip
-    located = bool(spots) and spots[0]["probability"] >= LOCATED[len(events)]
+    matched = int((node[first] >= 0).sum()) if spots else 0
+    located = matched > 0 and spots[0]["probability"] >= LOCATED[matched]
     out["verdict"], out["reason"] = ("located" if located else "not_enough_evidence"), None
     if not located:
         best = f"{spots[0]['probability']:.0%}" if spots and spots[0]["probability"] >= 0.01 else "under 1%"
         out["reason"] = (
             "The planes in the flight data do not explain what was heard."
             if nothing > 0.5 or not spots
-            else f"The best spot is {best} likely, but one flyover alone has nothing to confirm it. Box another one."
-            if len(events) == 1 and spots[0]["probability"] >= 0.5
+            else f"The best spot is {best} likely, but it rests on one flyover, with nothing to confirm it."
+            if matched == 1 and spots[0]["probability"] >= 0.5
             else f"Even the best spot is only {best} likely, because other places fit too."
         )
     if spots:
         spot = np.radians([spots[0]["lat"], spots[0]["lon"]])
         cards, begin = _evidence(nodes, terrain, events, letters, node[first], *spot)
         out["evidence"] = cards
-        out["edge_warnings"] = _edges(request, spots[0], begin, spans[which[first]])
+        lost = [x for x, i in zip(letters, node[first], strict=True) if i < 0]
+        if lost:
+            name = f"Flyover {lost[0]} matches" if len(lost) == 1 else f"Flyovers {' and '.join(lost)} match"
+            out["edge_warnings"].append(f"{name} no plane in the flight data, which makes the best spot less certain.")
+        out["edge_warnings"] += _edges(request, spots[0], begin, spans[which[first]])
     return out
 
 

@@ -32,6 +32,7 @@
   <div id="drop">
     <p>Drop a video or audio file here</p>
     <button type="button" id="choose" class="primary" disabled>Choose a file</button>
+    <p id="opening" role="status"></p>
     <small>It stays on this computer. Flyover reads it in place and keeps no copy.</small>
   </div>
   <h3>Or open a sample</h3>
@@ -133,6 +134,7 @@
     <aside>
       <label class="field">Is this one unedited recording?<select id="unedited"><option value="">Not sure</option><option value="yes">Yes, no cuts</option><option value="no">No, it was edited</option></select></label>
       <p class="hint">A cut breaks the timing between planes, which is the strongest clue.</p>
+      <p id="cut-check" class="hint" role="status"></p>
       <ul id="cuts" class="chips"></ul>
       <button type="button" id="locate" class="primary">Find the spot</button>
       <p id="locate-why" class="hint"></p>
