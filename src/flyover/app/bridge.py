@@ -190,6 +190,7 @@ class Bridge:
             "request": request,
             "estimate": estimate,
             "saving": inputs.biggest_saving(request),
+            "tested": engine.tested(request) if engine else None,
         }
 
     @answer

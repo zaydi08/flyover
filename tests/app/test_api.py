@@ -63,15 +63,16 @@ def test_traced_flyovers_find_the_simulated_listener():
     json.dumps(result)
 
 
-def test_a_real_file_is_not_located_before_the_search_has_been_tested(monkeypatch):
+def test_a_real_file_is_only_located_with_hints_like_the_tested_ones(monkeypatch):
     fits = {"verdict": "located", "reason": None, "chance": {"score": 9, "wrong_date_scores": [1], "passed": True}}
     monkeypatch.setattr(api, "_locate", lambda *_: copy.deepcopy(fits))
-    assert run(request())["verdict"] == "located"
-    held = run(request(), simulated=False)
-    assert held["verdict"] == "not_enough_evidence" and held["reason"] == api.UNTESTED
-    assert held["chance"]["passed"] is False
-    monkeypatch.setattr(api, "TESTED", True)
-    assert run(request(), simulated=False)["verdict"] == "located"
+    exact = [window("2026-12-23T16:00", 5 / 60)]
+    wide = {**request()["area"], "radius_km": 100}
+    assert run(request(), simulated=True)["verdict"] == "located"
+    assert run(request(windows=exact), simulated=False)["verdict"] == "located"
+    for loose in ({}, {"windows": exact, "area": wide}, {"windows": exact, "area": {"kind": "country"}}):
+        held = run(request(**loose), simulated=False)
+        assert held["verdict"] == "possible" and held["reason"] == api.WIDE
 
 
 def test_the_reason_names_what_is_missing():

@@ -260,7 +260,8 @@ function sizes(answer) {
   const tip = saving && saving.factor >= 3 && (saving.detail === 'time'
     ? `Knowing the exact start time would shrink this search the most, about ${number(saving.factor)} times.`
     : `Knowing the place to within 50 km would shrink this search the most, about ${number(saving.factor)} times.`);
-  $('#saving').textContent = [...request.warnings, tip].filter(Boolean).join(' ');
+  const loose = !state.recording?.sample && answer.tested === false && 'With these hints, Flyover can only show possible places. To confirm one, it needs the exact start and an area of 50 km or less.';
+  $('#saving').textContent = [...request.warnings, loose || tip].filter(Boolean).join(' ');
 }
 
 /** What still has to be fetched, or null when the days are already here. */
@@ -432,13 +433,13 @@ async function suggestPlanes(recording) {
   try { ({ finds } = await call('suggest')); } catch { /* boxing by hand still works */ }
   if (state.recording === recording) listFinds(finds);
 }
-function listFinds(finds) {
-  if (!finds) return $('#finds').replaceChildren();
+function listFinds(finds, handled = false) {
+  if (!finds || (handled && !finds.length)) return $('#finds').replaceChildren();
   if (!finds.length && state.recording.duration_s < 12) return $('#finds').replaceChildren(`This recording is ${Math.round(state.recording.duration_s)} seconds long, which is too short to measure a passing plane. Use one that keeps going while the plane comes and goes.`);
-  if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed. Jets are mostly missed, because they make a rushing noise rather than a steady tone, and faint planes can be missed too. Without a tone that falls as a plane passes, Flyover cannot find the spot. If you see a line that slopes down, box it.');
-  const rest = (f) => listFinds(finds.filter((x) => x !== f));
+  if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed: high or distant ones, and many jets, leave no tone that stands out. Flyover needs a tone that falls as a plane passes, or the ripple of its echo. If you see a line that slopes down, box it.');
+  const rest = (f) => listFinds(finds.filter((x) => x !== f), true);
   const likely = finds.filter((f) => f.confidence === 'likely');
-  const all = likely.length > 1 && h('button', { type: 'button', onclick: () => { listFinds(finds.filter((f) => !likely.includes(f))); for (const f of likely) gram.accept(f.box, f.kind ?? 'propeller', f.confidence); } }, `Add all ${likely.length} likely ones`);
+  const all = likely.length > 1 && h('button', { type: 'button', onclick: () => { listFinds(finds.filter((f) => !likely.includes(f)), true); for (const f of likely) gram.accept(f.box, f.kind ?? 'propeller', f.confidence); } }, `Add all ${likely.length} likely ones`);
   $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), ...[all].filter(Boolean), h('ul', { className: 'chips' }, finds.map((f) => {
     const { box, kind = 'propeller' } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
     return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'}${kind === 'jet' ? ', probably a jet,' : ''} at ${clock(f.time_s)}`,
@@ -528,24 +529,25 @@ $('#cancel').addEventListener('click', () => call('cancel'));
 
 async function showResult(r) {
   // On real recordings the percentages have been wrong, so they show only once chance was clearly beaten.
-  const trusted = r.simulated || r.chance?.passed === true;
+  const maybe = r.verdict === 'possible';
+  const trusted = r.simulated || (r.verdict === 'located' && r.chance?.passed === true);
   const located = trusted && r.verdict === 'located', nothing = r.verdict === 'no_flight_data', first = r.spots[0];
   const area = (level) => { const a = r.regions.find((x) => x.level === level)?.area_km2; return a == null ? 'Not reached' : a < 0.1 ? 'Under 0.1 km²' : `${rough(a)} km²`; };
   const beaten = r.chance?.wrong_date_scores?.filter((x) => x < r.chance.score).length, runs = r.chance?.wrong_date_scores?.length;
-  $('#sum-result').textContent = located ? `Near ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence';
+  $('#sum-result').textContent = located ? `Near ${first.near.label}` : maybe ? 'Possible, not confirmed' : nothing ? 'No flight data here' : 'Not enough evidence';
   pick('region', '1');
   $('#region-filter').hidden = !trusted;
 
   const verdict = h('div', { className: 'verdict' },
     h('span', { className: 'tag' }, r.simulated ? 'Simulated' : 'Unproven'),
-    h('h2', {}, located ? `Within about ${reach(first.near_m)} of a spot near ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence'),
+    h('h2', {}, located ? `Within about ${reach(first.near_m)} of a spot near ${first.near.label}` : nothing ? 'No flight data here' : maybe ? 'Possible, not confirmed' : 'Not enough evidence'),
     h('p', {}, located
       ? `${r.planes} planes match there. Spot 1 is ${first.near.km} km from ${first.near.label}, and the area around it is ${percent(first.probability)} likely${r.spots.length > 1 ? `. ${r.spots.length - 1} other place${r.spots.length > 2 ? 's' : ''} also fit` : ''}.`
       : nothing ? `${r.reason} This says nothing about whether the sound could be matched.`
         : !trusted && r.spots.length ? 'The map shows where the sound could fit, not where it was recorded.'
           : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
-  const doubt = !trusted && r.spots.length > 0 && h('div', { className: 'warn', id: 'doubt' }, h('b', {}, 'Do not trust these places'),
-    `They only show where the sound could fit. ${r.reason ?? ''}`);
+  const doubt = !trusted && r.spots.length > 0 && h('div', { className: 'warn', id: 'doubt' }, h('b', {}, maybe ? 'Check before you trust this' : 'Do not trust these places'),
+    `${maybe ? '' : 'They only show where the sound could fit. '}${r.reason ?? ''}`);
   const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), /at the edge/.test(w) && h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
   const quiet = r.silence && h('p', { id: 'silence' }, `Silence counted too. In the ${rough(r.silence.minutes)} minutes that could be judged, a place lost ground for each plane that should have been heard there but was not.`);
   const stats = h('dl', { className: 'stats' },

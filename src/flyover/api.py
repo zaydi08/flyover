@@ -26,12 +26,14 @@ MAX_FLYOVERS = 16  # the search was tested on real hours of sound with up to abo
 SAME_PASS = 15.0  # s, a ground echo this close to a falling tone is the same plane
 CLOCK = 150.0  # s, how far off a recorder's own clock can be: real ones were up to 2 minutes wrong
 SHUFFLES = 20
-# Set once the search has named real recordings it was never tuned on, and the counts are in docs/decisions-app.md.
-TESTED = False
-UNTESTED = "Something matches, but this search has not been tested on enough real recordings to name a place yet."
-# Set once the search has named real recordings it was never tuned on, and the counts are in docs/decisions-app.md.
-TESTED = False
-UNTESTED = "Something matches, but this search has not been tested on enough real recordings to name a place yet."
+# A real recording is only called located in searches like the ones that were tested: this near, and this exact.
+# On 19 recordings kept aside, those named 1 place, correctly. Whole-US searches named 1, 3,694 km off.
+TESTED_KM = 50
+TESTED_S = CLOCK
+WIDE = (
+    "The planes match, but this search is wider than the ones that proved reliable, and a wide search has been wrong "
+    "before. Give an exact start time and an area of 50 km or less to confirm it."
+)
 # Chance that a find is a plane in the flight data, by how it was heard and how sure the detector was. The same
 # numbers as in experiments/eclipse_passes.py, which the search was tested with.
 CONFIDENCE = {"fall": {"likely": 0.9, "possible": 0.5}, "echo": {"likely": 0.4, "possible": 0.2}}
@@ -370,10 +372,18 @@ def locate(request, flyovers, progress, simulated=False) -> dict:
     """Run the whole search. ``progress(share, stage)`` may raise InterruptedError to cancel."""
     result = _locate(request, flyovers, progress)
     result["simulated"] = simulated
-    if result["verdict"] == "located" and not (simulated or TESTED):
-        result |= {"verdict": "not_enough_evidence", "reason": UNTESTED}
-        result["chance"]["passed"] = False
+    if result["verdict"] == "located" and not (simulated or tested(request)):
+        result |= {"verdict": "possible", "reason": WIDE}
     return result
+
+
+def tested(request) -> bool:
+    """Whether real recordings with hints this narrow were tested (docs/decisions-app.md)."""
+    area = request["area"]
+    near = area["kind"] == "circle" and area["radius_km"] <= TESTED_KM
+    starts = [_start(w) for w in request["windows"]]
+    span = max(b for _, b in starts) - min(a for a, _ in starts)
+    return near and span.total_seconds() <= 2 * TESTED_S + 1
 
 
 def _locate(request, flyovers, progress) -> dict:

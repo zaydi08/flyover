@@ -37,7 +37,7 @@ export class Spectrogram {
   /** hooks: load(t0, t1, columns, band), changed(box), selected(id), removed(id), cut(seconds), readout(text) */
   constructor(canvas, overview, hooks) {
     Object.assign(this, { canvas, overview, hooks, boxes: [], traces: {}, cuts: [], selected: null, whole: null, detail: null, cutMode: false, band: 'propeller', limits: {} });
-    this.request = 0;
+    this.request = this.loading = 0; // the newest zoomed part, and the newest whole picture
     new ResizeObserver(() => this.draw()).observe(canvas);
     canvas.addEventListener('pointerdown', (e) => this.down(e));
     canvas.addEventListener('pointermove', (e) => this.move(e));
@@ -58,10 +58,10 @@ export class Spectrogram {
 
   async open() {
     this.whole = this.detail = null; this.traces = {}; this.selected = null;
-    const mine = ++this.request;
+    const mine = ++this.loading;
     this.band = 'propeller'; this.limits = {};
     const gram = await this.hooks.load(null, null, 2000, this.band);
-    if (mine !== this.request) return;
+    if (mine !== this.loading) return;
     this.duration = gram.duration_s;
     this.t0 = 0; this.t1 = this.duration;
     this.take(gram);
@@ -69,6 +69,7 @@ export class Spectrogram {
 
   take(gram) {
     this.whole = toCanvas(gram); this.detail = null;
+    this.request++; // a part still on its way belongs to the picture before
     this.f0 = this.whole.f0_hz; this.f1 = this.whole.f1;
     this.limits[this.band] = [this.f0, this.f1];
     this.draw();
@@ -77,14 +78,14 @@ export class Spectrogram {
   /** Show the other band, at the same moments. Boxes there stay as they are. */
   async setBand(band) {
     if (!this.whole || band === this.band) return;
-    const mine = ++this.request, before = this.band;
+    const mine = ++this.loading, before = this.band;
     this.band = band; this.hooks.band(band);
     try {
       const gram = await this.hooks.load(null, null, 2000, band);
-      if (mine !== this.request) return;
+      if (mine !== this.loading) return;
       this.take(gram); this.show(this.t0, this.t1);
     } catch (e) {
-      if (mine === this.request) { this.band = before; this.hooks.band(before); }
+      if (mine === this.loading) { this.band = before; this.hooks.band(before); }
       throw e;
     }
   }
@@ -105,7 +106,7 @@ export class Spectrogram {
   async sharpen() {
     const mine = ++this.request, pad = (this.t1 - this.t0) / 4;
     const gram = await this.hooks.load(Math.max(0, this.t0 - pad), Math.min(this.duration, this.t1 + pad), 2000, this.band);
-    if (mine === this.request) { this.detail = toCanvas(gram); this.draw(); }
+    if (mine === this.request && gram.f0_hz === this.whole.f0_hz) { this.detail = toCanvas(gram); this.draw(); }
   }
 
   zoom(factor, at = (this.t0 + this.t1) / 2) {

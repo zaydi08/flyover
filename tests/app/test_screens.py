@@ -320,6 +320,20 @@ def test_a_real_file_shows_no_percentages_until_wrong_dates_are_beaten(page, cha
     assert "%" not in page.locator("#findings").inner_text() and page.locator("#region-filter").is_hidden()
 
 
+def test_a_match_from_a_wide_search_is_possible_not_confirmed(page):
+    sample(page)
+    page.click("#to-flyovers")
+    spot = {"lat": 33.4, "lon": -112.1, "probability": 0.97, "near": {"km": 4, "label": "Phoenix, AZ"}, "near_m": 3300}
+    chance = {"score": 9, "wrong_date_scores": [1, 2], "passed": True}
+    result = {**ANSWER, "verdict": "possible", "reason": "Too wide.", "spots": [spot], "chance": chance}
+    page.route("**/api/locate", lambda r: r.fulfill(json={"ok": True, "state": "done", "result": result}))
+    page.click("#locate")
+    page.wait_for_selector("#doubt")
+    assert page.locator("#findings h2").inner_text() == "Possible, not confirmed"
+    text = page.locator("#findings").inner_text()
+    assert "%" not in text and "within 3.3 km" in text
+
+
 def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")
@@ -343,6 +357,7 @@ def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     assert page.locator("#finds li").count() == 1 and rows(page).count() == 1
     page.locator("#finds li button").last.click()
     assert page.locator("#finds li").count() == 0 and rows(page).count() == 1
+    assert page.locator("#finds").inner_text() == ""  # not "no plane was found"
 
 
 def test_all_likely_finds_can_be_added_at_once(page, tmp_path):
@@ -467,6 +482,14 @@ def test_jets_have_their_own_picture_and_boxes(page, tmp_path):
     low.click()  # a box in the other band brings its picture back, and keeps its own pitch limits
     page.wait_for_function("document.querySelector('input[name=band][value=propeller]').checked")
     assert posted[0]["f_high_hz"] <= 1000
+    # Zooming while the other picture is on its way must not leave the wrong one on screen.
+    page.click("#zoom-in")
+    choose(page, "band", "jet")
+    page.click("#zoom-in")
+    page.wait_for_timeout(600)
+    r = page.locator("#gram").bounding_box()
+    page.mouse.move(r["x"] + 300, r["y"] + 20)
+    assert int(page.locator("#readout").inner_text().split()[-2]) > 1000
 
 
 def test_the_version_is_on_screen(page):

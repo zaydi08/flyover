@@ -44,8 +44,14 @@
 - **An echo within 15 s of a falling tone is the same plane** and is counted once. That limit is a judgement.
 - **Why the old search was replaced.** Its first real tests (three public US recordings, 2026-12-26) never found the
   right place; one answer was 97% sure of a spot 1,376 km away, and wrong dates looked about as convincing as the
-  right one. `api.TESTED` keeps every real file at "Not enough evidence" until the new search has been counted on
-  real recordings it was never tuned on.
+  right one.
+- **What the new search did on real recordings.** 19 public one-hour recordings from 19 sites were kept aside and run once,
+  on frozen commit 35af2a9, with the start known to ± 2.5 minutes. With a 50 km area: 1 right (0.21 km off), 0 wrong,
+  18 no answer; with flights from a day earlier or later, 0 of 31 named. Over the whole US: 0 right, 1 wrong
+  (3,694 km off, although it passed the chance check), 18 no answer.
+- **So a real file is "located" only with hints like those**: a circle of 50 km or less and a start known to ± 2.5
+  minutes (`api.tested`). A match from a wider search reads "Possible, not confirmed", without percentages.
+  The first screen says that most recordings get no answer.
 - **A box is judged when it is drawn**, by the same fit the search uses. A traced line that can't be measured is refused in the
   table with the reason, and the search button, with its download, stays off while no box is usable.
 - **Cuts.** Flyovers on two sides of a cut are not combined. The side with more flyovers is used, and the app says so.
