@@ -1,7 +1,7 @@
 DATA ?= $(HOME)/flyover-data
 PY ?= python3
 
-.PHONY: test lint data m0 audio-bench
+.PHONY: test lint data m0 audio-bench detect-bench
 test:
 	$(PY) -m pytest -q
 lint:
@@ -14,3 +14,5 @@ m0:
 	$(PY) experiments/m0_table.py
 audio-bench:
 	$(PY) experiments/audio_bench.py -n 100
+detect-bench:
+	$(PY) experiments/detect_bench.py --data $(DATA)/aerosonicdb

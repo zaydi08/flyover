@@ -240,7 +240,7 @@ def test_background_change_is_found_and_unedited_noise_is_not(tmp_path):
     rng = np.random.default_rng(8)
     a, b = (coloured_noise(16000 * 30, 16000, rng, s) for s in (1.0, 1.0))
     same = write_wav(tmp_path / "same.wav", a, 16000)
-    cut = write_wav(tmp_path / "cut.wav", np.concatenate([a, b * 2.5]), 16000)
+    cut = write_wav(tmp_path / "cut.wav", np.concatenate([a, b * 4]), 16000)
     assert AudioSession(same).cuts() == []
     (c,) = AudioSession(cut).cuts()
     assert c["time_s"] == pytest.approx(30, abs=0.2)
@@ -264,6 +264,18 @@ def test_hum_phase_jump_reveals_a_matched_background_cut():
     assert c.time_s == pytest.approx(30, abs=0.5)
 
 
+def test_a_drifting_grid_or_a_switched_machine_is_not_a_cut():
+    """Both raised false alarms on real street recordings."""
+    rng = np.random.default_rng(12)
+    t = np.arange(RATE * 60) / RATE
+    noise = coloured_noise(len(t), RATE, rng)
+    slide = 1.2 * np.tanh((t - 30) / 2)  # 2.4 radians over about 5 s
+    drift = np.sin(2 * np.pi * 100 * t + slide)
+    louder = np.sin(2 * np.pi * 100 * t) + np.where(t > 30, 2 * np.sin(2 * np.pi * 100 * t + 2), 0)
+    for hum in (drift, louder):
+        assert C.hum_breaks((noise + hum).astype(np.float32), RATE) == []
+
+
 def test_scene_change_in_video(tmp_path):
     out = tmp_path / "v.mp4"
     ffmpeg(
@@ -281,3 +293,49 @@ def test_scene_change_in_video(tmp_path):
     )
     (c,) = C.scene_changes(out)
     assert c.time_s == pytest.approx(5, abs=0.2)
+
+
+# --- automatic detection ----------------------------------------------------
+
+
+def test_finds_two_planes_and_boxes_them(tmp_path):
+    a, b = Pass(95, 70, 700, 80), Pass(160, 85, 1100, 220)
+    x = coloured_noise(RATE * 300, RATE, np.random.default_rng(13))
+    for p in (a, b):
+        x = add_pass(x, RATE, p, 20, harmonics=((1, 1.0), (2, 0.6)))
+    s = AudioSession(write_wav(tmp_path / "a.wav", add_tone(x, 120, 15), RATE))
+    found = [f for f in s.find_flyovers() if f["confidence"] == "likely"]
+    assert len(found) == 2
+    for f, p in zip(found, (a, b), strict=True):
+        assert f["time_s"] == pytest.approx(p.tca + p.d / p.c, abs=3)
+        assert s.trace(f["box"])["ok"]
+
+
+def test_ignores_noise_hum_sirens_cars_and_music():
+    from flyover.audio.detect import find_flyovers
+
+    n = RATE * 180
+    t = np.arange(n) / RATE
+    x = coloured_noise(n, RATE, np.random.default_rng(14))
+    level = np.sqrt(2 * noise_density(x, RATE, 200) * 10**2)  # 20 dB in 1 Hz
+    siren = np.sin(2 * np.pi * np.cumsum(500 + 200 * np.sin(2 * np.pi * t / 6)) / RATE)
+    notes = np.random.default_rng(15).choice([110, 131, 147, 165, 196, 220], n // 1000 + 1).repeat(1000)[:n]
+    music = np.sin(2 * np.pi * np.cumsum(notes) / RATE)
+    car = add_pass(x, RATE, Pass(130, 14, 12, 90), 25)
+    sounds = {
+        "noise": x,
+        "hum": add_tone(x, 120, 25),
+        "siren": x + level * siren,
+        "music": x + level * music,
+        "car": car,
+    }
+    for name, sound in sounds.items():
+        found = find_flyovers(sound.astype(np.float32), RATE)
+        assert not [f for f in found if f.confidence == "likely"], name
+
+
+def test_very_short_recordings_do_not_crash():
+    from flyover.audio.detect import find_flyovers
+
+    x = np.random.default_rng(16).normal(size=RATE * 3).astype(np.float32)
+    assert find_flyovers(x, RATE) == [] and find_flyovers(x[:RATE], RATE) == []

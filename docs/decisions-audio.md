@@ -37,11 +37,19 @@ a skip in mains hum, and a sudden change of picture. Two at the same moment, or 
 - **An empty list means "none found", not "unedited".** Joining two similar backgrounds with no hum leaves nothing for
   these checks to see. The app has to ask the user.
 - Cuts within 4 s of the start or end of the file, or of each other, can be missed.
-- Thresholds were set on simulated tuning seeds, not on real edited recordings.
+- **Tuned on real street recordings.** The first version, tuned on simulated sound, gave 81 false cuts in 6 real hours.
+  Most came from the mains hum check: a real grid's frequency drifts, which turns the wave smoothly. The check now
+  needs a sudden turn at steady loudness. The background check now needs an 8 dB change instead of 6.5.
+- **Most cuts are missed.** Quiet joins within one place look like ordinary sound. The user's answer to "is this
+  recording unedited?" matters more than this check.
 
 ## Measured so far
 
-Simulated sound only. Reproduce with `make audio-bench`.
+Simulated and real results are kept apart.
+
+## Simulated sound
+
+Reproduce with `make audio-bench`.
 
 ### Box tracing (simulated, 100 passes per row)
 
@@ -57,17 +65,129 @@ Simulated sound only. Reproduce with `make audio-bench`.
 
 Boxes drawn on noise alone: 0 of 100 gave a curve.
 
-### Cut detection (simulated backgrounds through AAC, 40 recordings per cell)
+### Cut detection (simulated backgrounds through AAC, 25 recordings per cell)
 
 | Level change at the cut | Found, no mains hum | Found, with mains hum |
 |---|---|---|
-| 0 dB | 0% | 75% |
-| 3 dB | 2% | 72% |
-| 6 dB | 22% | 78% |
-| 10 dB | 88% | 100% |
+| 0 dB | 0% | 56% |
+| 3 dB | 0% | 44% |
+| 6 dB | 16% | 28% |
+| 10 dB | 56% | 56% |
 
-Unedited recordings: 1 false cuts in 2.7 hours.
+Unedited recordings: 0 false cuts in 1.7 hours.
 
 How to read this: a level change of 0 dB means the background is equally loud on both sides of the cut. Each cut also removes 5 to
 30 s. Tones below 9 dB were never traced, so faint planes that an ear might notice are lost for now. The simulated
 planes hold one pure note and fly straight, which real ones do not.
+
+## Real sound
+
+From [AeroSonicDB](https://zenodo.org/records/8371595) by Blake Downward: Adelaide, 2022 to 2023, CC BY-NC 4.0. It is used
+for testing only. The audio is not in this repository and must not ship with the app.
+
+### Real propeller planes
+
+24 clips were drawn at random from 151. 23 show a clear falling tone; one (clip 7) does not and has no box. Boxes were
+drawn by Claude from the spectrogram alone, before looking at aircraft type or height. Nothing in the tracer was changed
+afterwards. Reproduce with `python experiments/real_traces.py --data DIR`.
+
+| Clip | Aircraft | Speed, tone A / B | Distance, tone A / B | Height above site |
+|---|---|---|---|---|
+| 0 | DH8C | 90 / 86 m/s | 916 / 808 m | 1015 m |
+| 1 | DA42 | 41 / 39 m/s | 681 / 614 m | 816 m |
+| 2 | BE20 | 73 / 67 m/s | 995 / 782 m | 1091 m |
+| 3 | PC12 | 99 m/s | 802 m | 900 m |
+| 4 | PC12 | 118 / - m/s | 1360 / - m | 961 m |
+| 5 | PC12 | 85 / - m/s | 1101 / - m | 984 m |
+| 6 | PC12 | 92 / 92 m/s | 807 / 824 m | 1030 m |
+| 8 | SF34 | 87 / 75 m/s | 918 / 658 m | 794 m |
+| 9 | B350 | 94 / 95 m/s | 603 / 627 m | 580 m |
+| 10 | DA42 | - / - m/s | - / - m | 915 m |
+| 11 | SF34 | 58 / 60 m/s | 103 / 125 m | 111 m |
+| 12 | DH8C | 73 / 72 m/s | 328 / 284 m | -41 m |
+| 13 | SF34 | 87 / 85 m/s | 682 / 667 m | 763 m |
+| 14 | DH8C | 114 / 95 m/s | 1805 / 1143 m | 885 m |
+| 15 | DA40 | - / 37 m/s | - / 432 m | 786 m |
+| 16 | SF34 | 78 / 80 m/s | 787 / 834 m | 1030 m |
+| 17 | PC12 | 92 / - m/s | 756 / - m | 908 m |
+| 18 | PA31 | 40 / 38 m/s | 326 / 300 m | 938 m |
+| 19 | DH8D | - / 108 m/s | - / 1047 m | 809 m |
+| 20 | DA42 | - m/s | - m | 854 m |
+| 21 | DH8C | 84 / - m/s | 957 / - m | 999 m |
+| 22 | DH8D | 96 / 86 m/s | 902 / 639 m | 763 m |
+| 23 | SF34 | 85 / 87 m/s | 986 / 1038 m | 1060 m |
+
+Boxes: 44. Traced: 43. Speed and distance measured: 35.
+Not traced: ['This tone stays level, so it is probably hum or a machine and not a passing plane.']
+Pairs of tones from one plane: 14. Median disagreement: speed 4.2%, distance 11.4%, closest time 0.47 s. Worst: speed 19%, distance 45%, time 3.3 s.
+Distance divided by reported height: median 0.89, 10th to 90th percentile 0.72 to 1.29, below 1 (impossible if both were exact) in 71%.
+Pitch jitter, 100 Hz tone, 1 s points: median 0.24 Hz, 90th percentile 0.44 Hz.
+
+What this does and doesn't show:
+
+- The true speed and distance are unknown. Two tones from one plane agreeing shows the tracing is consistent, not that
+  it is right. Reported heights come from the aircraft at the start of the clip and from air pressure, so they are rough too.
+- **Distances are probably too short**, by about a tenth. A plane can't be closer than its own height.
+- **Clips that end soon after the closest point can be badly wrong with small error bars.** Clip 18 gives 326 and
+  300 m for a plane about 940 m up. The locator should trust these far less.
+- The pitch jitter is close to the 0.3 Hz that M0 assumed.
+- These are clips where the plane was loud enough for a person to hear, so they say nothing about faint planes.
+
+### Real street recordings, artificial cuts
+
+Reproduce with `python experiments/real_audio.py --audio DIR`. Recording 5 was meant to be held out, but it exposed the grid
+drift problem and was then used to fix it. Results from recordings 4 and 6 had been seen once before the fix.
+
+| Recording | Used for | False cuts in the unedited hour | Added cuts found |
+|---|---|---|---|
+| 1 | tuning | 1 | 4 of 30 |
+| 2 | tuning | 1 | 4 of 30 |
+| 3 | tuning | 1 | 1 of 30 |
+| 4 | held out | 1 | 2 of 30 |
+| 5 | tuning | 3 | 13 of 30 |
+| 6 | held out | 2 | 4 of 30 |
+
+## Finding planes automatically (M5)
+
+- **Method.** On a logarithmic pitch scale, every harmonic of a pass falls along the same curve, and its shape depends
+  only on speed and on distance divided by speed. The detector slides 72 such shapes over the whole recording, then
+  subtracts whatever a perfectly steady tone would explain, so hum scores low. Tones that bend at the same moment
+  become one plane.
+- **Every find needs the user's yes.** The app gets boxes labelled "likely" or "possible", and neither goes to the search
+  unasked, because a false plane can point the map at the wrong place.
+- **Limits.** "Likely" starts at a score of 300. The highest false score on the tuning recordings was 283. "Possible"
+  starts at 150.
+- **Speed.** Scanning a 1-hour recording took 19 seconds on 4 cores, after about 4 seconds to open it.
+
+### Real recordings, none used for tuning
+
+Reproduce with `make detect-bench`, after unpacking AeroSonicDB into `$(DATA)/aerosonicdb`. Tuning used street recordings
+1 to 3 and 40 propeller clips from the dataset's training half. The limits were fixed before this was run, and it was run
+once.
+
+| Clips with one aircraft | Clips | Found, likely | Found, likely or possible |
+|---|---|---|---|
+| Turboprop | 15 | 15 (100%) | 15 |
+| Piston propeller | 7 | 6 (86%) | 6 |
+| Jet | 73 | 9 (12%) | 23 |
+
+| Street recording, 1 hour | Labelled aircraft | Of those, found | Right | Wrong | Unclear |
+|---|---|---|---|---|---|
+| 4, likely | 13 | 6 | 6 | 0 | 0 |
+| 5, likely | 9 | 2 | 2 | 6 | 0 |
+| 6, likely | 11 | 2 | 2 | 1 | 0 |
+| All, likely | 33 | 10 | 10 | 7 | 0 |
+| 4, likely or possible | 13 | 6 | 8 | 6 | 1 |
+| 5, likely or possible | 9 | 5 | 6 | 13 | 0 |
+| 6, likely or possible | 11 | 4 | 5 | 2 | 0 |
+| All, likely or possible | 33 | 15 | 19 | 21 | 1 |
+
+- **Precision** on street recordings is 59% for "likely" (10 of 17) and 48% with "possible" (19 of 40, plus 1 unclear).
+  That is 2.3 and 7 false finds per hour. Six of the 7 "likely" mistakes are in recording 5, and their cause has not been
+  investigated.
+- **Recall** is 21 of 22 for propeller clips and 10 of 33 for labelled aircraft on the street. The street labels do not
+  separate jets from propeller planes, so the share of propeller planes missed there is unknown.
+- The propeller clips were chosen because a person could hear the plane. Faint planes will be found less often.
+- "Right" means a find fell inside a labelled stretch. Two finds can be the same aircraft.
+- All of this is from one city, Adelaide. Other places may sound different.
+- Hum, a siren, stepped music, a passing car and plain noise gave no "likely" find, but those tests are **simulated**.
