@@ -22,24 +22,30 @@ from dataclasses import dataclass, field
 import numpy as np
 from numba import njit, prange
 
+from .places import distance
 from .terrain import elevation
 from .tracks import EARTH_R, MAX_GAP
 
 C = 340.0
 KINDS = {"P": 0, "J": 1, "H": 2, "U": 3}
 REACH = np.array([6000.0, 9000.0, 5000.0, 6000.0])  # m, slant distance beyond which a pass is ignored, by class
-# Chance of hearing a pass: PMAX / (1 + exp((distance - MID) / WIDTH)), by class.
-PMAX = np.array([0.7, 0.7, 0.6, 0.5])
-MID = np.array([2500.0, 4500.0, 2000.0, 2500.0])
-WIDTH = np.array([700.0, 1000.0, 600.0, 800.0])
-# ln weight for a pass that sounds like (row: propeller, jet, unsure) being a plane of class (column).
-MATCH = np.log(np.array([[1.0, 0.02, 0.3, 0.5], [0.1, 1.0, 0.05, 0.5], [1.0, 1.0, 1.0, 1.0]]))
+# Chance of finding a pass in the sound: PMAX / (1 + (distance / (gain * MID)) ** 2), by class.
+PMAX = np.array([0.9, 0.9, 0.8, 0.8])
+MID = np.array([2500.0, 4000.0, 2000.0, 2500.0])
+# How well this recording hears compared with that is unknown, and one that misses a plane misses the next too. So
+# the score is averaged over these gains. A place then can't be ruled out by silence alone, only made less likely.
+GAINS = np.array([0.15, 0.4, 0.8, 1.3])
+# ln weight for a pass that sounds like (row: propeller, jet, unsure) being a plane of class (column). "Jet" means
+# found by the ripple of its roar, which a loud propeller plane has too.
+MATCH = np.log(np.array([[1.0, 0.02, 0.3, 0.5], [0.4, 1.0, 0.3, 0.5], [1.0, 1.0, 1.0, 1.0]]))
 SOUNDS = {"propeller": 0, "jet": 1}
-QUIET = 0.5  # weight of silence; 1 would trust the hearing model completely
-UNEXPLAINED = 0.5  # share of heard passes expected to have no plane in the flight data
+QUIET = 1.0  # weight of silence; 1 trusts the hearing model completely
+UNEXPLAINED = 0.65  # share of heard passes expected to have no plane in the flight data
 LN_TAU = (2.9, 0.8)  # ln(distance / speed) of passes in general: mean and sd
 LN_V_SPAN = 1.6
+BIN = 5.0  # s, step of the hearing distance over time
 TIME_SD = 1.0  # s, wind and timing errors on each closest approach
+MAX_LUCK, MIN_MASS = 0.01, 0.8  # what a match needs before a place is named
 TAU_SD = 0.15  # and on ln(distance / speed)
 
 
@@ -54,6 +60,7 @@ class Pass:
     sounds: str = ""
     ln_v: float | None = None
     cov: np.ndarray | None = None  # of (tca, ln tau, ln v), when v is known
+    confidence: float | None = None  # the detector's own, 0 to 1
 
 
 @dataclass
@@ -195,8 +202,8 @@ def _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach, count, out, zargs, g
 
 
 @njit(cache=True)
-def p_hear(d, k, gain, pmax, mid, width):
-    return pmax[k] / (1 + np.exp((d - mid[k] * gain) / width[k]))
+def p_hear(d, k, gain, pmax, mid):
+    return pmax[k] / (1 + (d / (gain * mid[k])) ** 2)
 
 
 @njit(cache=True)
@@ -215,13 +222,13 @@ def _fit(e, j, start, obs, info, ln, sound, match, k, soft):
 def _cell(E, cls, obs, info, ln, sound, match, hear, t0, t1, length, gain, grid_m, quiet, best_s):
     """Best start time of one cell. E: entries (arrival, distance, speed) sorted by arrival."""
     n, m = len(E), len(obs)
-    pmax, mid, width = hear
+    pmax, mid = hear
     # running total of the cost of silence
     miss = np.empty(n + 1)
     miss[0] = 0.0
     lp = np.empty(n)
     for i in range(n):
-        p = p_hear(E[i, 1], cls[i], gain, pmax, mid, width)
+        p = p_hear(E[i, 1], cls[i], gain, pmax, mid)
         lp[i] = np.log(p) - quiet * np.log(1 - p)
         miss[i + 1] = miss[i] + quiet * np.log(1 - p)
     # every start time at which some pass would line up with some plane
@@ -353,38 +360,54 @@ def _around(lat, lon, start, length, L, nd, track, cls, reach, zargs):
 
 
 @njit(cache=True)
-def judge(lat, lon, start, L, nd, track, cls, obs, info, ln, sound, match, hear, length, gain, quiet, reach, zargs):
+def judge(
+    lat, lon, start, L, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs
+):
     """Full score at one place and start time: ln score, ln cost of silence, node matched to each pass (-1: none)."""
     A = _around(lat, lon, start, length, L, nd, track, cls, reach, zargs)
-    pmax, mid, width = hear
+    pmax, mid = hear
     m, n = len(obs), len(A)
-    who = np.full(m, -1)
-    used = np.zeros(n, np.bool_)
-    G = np.full((m, n), -1.0)
-    silent = 0.0
+    F = np.empty((m, n))
+    r = np.empty(n)
+    inside = np.empty(n, np.bool_)
     for i in range(n):
         k = cls[int(A[i, 3])]
-        p = p_hear(A[i, 1], k, gain, pmax, mid, width)
-        inside = start + 5 < A[i, 0] < start + length - 5
-        cost = quiet * np.log(1 - p) if inside else 0.0
-        silent += cost
+        r[i] = half[k, min(max(int((A[i, 0] - start) / BIN), 0), half.shape[1] - 1)]
+        inside[i] = start + 5 < A[i, 0] < start + length - 5
         for j in range(m):
-            G[j, i] = _fit(A[i], j, start, obs, info, ln, sound, match, k, 1.0) + np.log(p) - cost
-    total = 0.0
-    while True:  # give each plane to one pass, strongest match first
-        b, bj, bi = 0.0, -1, -1
-        for j in range(m):
-            if who[j] >= 0:
-                continue
-            for i in range(n):
-                if not used[i] and G[j, i] > b:
-                    b, bj, bi = G[j, i], j, i
-        if bj < 0:
-            break
-        total += b
-        who[bj] = int(A[bi, 3])
-        used[bi] = True
-    return total + silent, silent, who
+            F[j, i] = _fit(A[i], j, start, obs, info, ln, sound, match, k, 1.0)
+    totals, silences = np.empty(len(gains)), np.empty(len(gains))
+    best = np.full(m, -1)
+    for g in range(len(gains)):
+        who = np.full(m, -1)
+        used = np.zeros(n, np.bool_)
+        lp, cost = np.empty(n), np.zeros(n)
+        for i in range(n):
+            p = pmax[cls[int(A[i, 3])]] / (1 + (A[i, 1] / (gains[g] * r[i])) ** 2)
+            lp[i] = np.log(p)
+            if inside[i]:
+                cost[i] = quiet * np.log(1 - p)
+        silences[g] = cost.sum()
+        totals[g] = silences[g]
+        while True:  # give each plane to one pass, strongest match first
+            b, bj, bi = 0.0, -1, -1
+            for j in range(m):
+                if who[j] >= 0:
+                    continue
+                for i in range(n):
+                    v = F[j, i] + lp[i] - cost[i]
+                    if not used[i] and v > b:
+                        b, bj, bi = v, j, i
+            if bj < 0:
+                break
+            totals[g] += b
+            who[bj] = int(A[bi, 3])
+            used[bi] = True
+        if totals[g] == totals[: g + 1].max():
+            best[:] = who
+            silent = silences[g]
+    top = totals.max()
+    return top + np.log(np.exp(totals - top).mean()), silent, best
 
 
 @njit(cache=True)
@@ -436,14 +459,14 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
 
 
 @njit(cache=True, parallel=True)
-def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, length, gain, quiet, reach, zargs, grid_m):  # fmt: skip # noqa: E501
+def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs, grid_m):  # fmt: skip # noqa: E501
     """Polish starting points (start, lat, lon). Rows out: ln score, silence, lat, lon, start, cov (6), then nodes."""
     m = len(obs)
     out = np.full((len(rows), 11 + m), -np.inf)
     for q in prange(len(rows)):
         s, lat, lon = rows[q]
         L = legs[near[q, 0] : near[q, 1]]
-        args = (L, nd, track, cls, obs, info, ln, sound, match, hear, length, gain, quiet, reach, zargs)
+        args = (L, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs)
         best = -np.inf
         for _ in range(3):
             total, silent, who = judge(lat, lon, s, *args)
@@ -506,7 +529,6 @@ class Sky:
         self.nodes, self.terrain = nodes, terrain
         self.cls = np.array([KINDS[c] for c in nodes.kind], np.int64)[nodes.track]
         self.floor = terrain(np.degrees(nodes.lat), np.degrees(nodes.lon))
-        self.hear = (PMAX.copy(), MID.copy(), WIDTH.copy())
 
     def _tiles(self, where, size):
         """Corners of the tiles that hold any allowed place."""
@@ -521,17 +543,26 @@ class Sky:
         a, b = np.meshgrid(la * size, lo * size - 4, indexing="ij")
         return np.c_[a.ravel(), b.ravel()]
 
-    def find(self, passes, length, when, where, shuffles=0, seed=0, grid_m=None, gain=1.0, quiet=QUIET, keep=6,
+    def find(self, passes, length, when, where, shuffles=0, seed=0, grid_m=None, audible=None, quiet=QUIET, keep=6,
              polish=1500, progress=None, stop=None):  # fmt: skip
         """Score every place `where` allows, for start times `when` allows.
 
         shuffles: also score this many copies of the recording with the passes moved to random times.
+        audible: distance in metres at which half the passing planes would be found, every BIN seconds, as
+        {"jet": [...], "propeller": [...]} with nan where unknown.
         progress(share done) is called now and then; stop() returning True ends the search with None.
         """
         n = self.nodes
         if grid_m is None:
             grid_m = 400.0 if where.area < 2e10 else 1000.0
         obs, info, ln, sound = arrays(passes, length)
+        half = np.repeat(MID[:, None], max(int(np.ceil(length / BIN)), 1), 1)
+        for name, kinds in (("propeller", "PHU"), ("jet", "J")):
+            given = np.asarray((audible or {}).get(name, []), float)[: half.shape[1]]
+            for k in kinds:
+                r = half[KINDS[k], : len(given)]
+                r[:] = np.where(np.isfinite(given), np.clip(given, 100, REACH[KINDS[k]]), r)
+        hear = (PMAX, np.median(half, 1))
         t0, t1 = when.centre - when.half, when.centre + when.half
         rng = np.random.default_rng(seed)
         sets = [obs]
@@ -563,7 +594,7 @@ class Sky:
         tiles, prior = tiles[on], prior[on]
         base = float(np.floor(tiles[:, 0].min() / size) * size) if len(tiles) else 0.0
         first, legs = _assign(tiles, size, legs, nd, self.cls, REACH, base)
-        shared = (info, ln, sound, MATCH, self.hear)
+        shared = (info, ln, sound, MATCH, hear)
         top = []
         step = max(len(tiles) // 40, 16)
         for q in range(0, len(tiles), step):
@@ -571,7 +602,7 @@ class Sky:
                 return None
             top.append(
                 sweep(tiles[q : q + step], first[q : q + step + 1], legs, dla, dlo, cells, nx, nd, n.track, self.cls,
-                      sets, *shared, prior[q : q + step], t0, t1, length, gain, grid_m, quiet, keep,
+                      sets, *shared, prior[q : q + step], t0, t1, length, 0.6, grid_m, quiet, keep,
                       self.terrain.args, REACH)
             )  # fmt: skip
             if progress:
@@ -584,8 +615,10 @@ class Sky:
             o = np.argsort(-t[:, 0])[: polish if u == 0 else max(polish // 5, 50)]
             o = o[np.isfinite(t[o, 0])]
             near = np.c_[first[tile[o]], first[tile[o] + 1]]
-            rows = refine(t[o, 1:4], near, legs, nd, n.track, self.cls, sets[u], *shared, length, gain, quiet, REACH,
-                          self.terrain.args, grid_m)  # fmt: skip
+            rows = refine(
+                t[o, 1:4], near, legs, nd, n.track, self.cls, sets[u], *shared, length, half, GAINS, quiet, REACH,
+                self.terrain.args, grid_m,
+            )  # fmt: skip
             out.append(self._sum_up(rows, when, where))
         found = Found(out[0][0], out[0][1], [x[1] for x in out[1:]], out[0][2])
         if progress:
@@ -624,6 +657,28 @@ class Sky:
             for q, i in enumerate(o[:300])
         ]
         return spots, float(top + np.log(total)), float(np.exp(-top) / total)
+
+
+def chance(found):
+    """How likely the best of the shuffled copies would score as well as the real recording (0 to 1).
+
+    Extreme scores follow a Gumbel law, fitted here to the shuffled ones. Its spread is kept above one unit so a
+    lucky run of similar shuffles can't make a match look certain.
+    """
+    x = np.array(found.shuffled)
+    beta = max(x.std(ddof=1), 1.0) * np.sqrt(6) / np.pi
+    return float(-np.expm1(-np.exp(-(found.score - (x.mean() - 0.5772 * beta)) / beta)))
+
+
+def verdict(found, near=1000.0):
+    """(passed, probability within `near` metres of the first spot, chance of luck, different planes matched)."""
+    if not found.spots or len(found.shuffled) < 5:
+        return False, 0.0, 1.0, 0
+    s = found.spots[0]
+    mass = sum(x.mass for x in found.spots if distance(x.lat, x.lon, s.lat, s.lon) < near)
+    planes = len({i for i in s.tracks if i >= 0})
+    luck = chance(found)
+    return bool(luck < MAX_LUCK and mass > MIN_MASS and planes >= 2), float(mass), luck, planes
 
 
 def scatter(tca, length, rng):

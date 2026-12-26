@@ -84,10 +84,15 @@ def _resample(tr, t, lat, lon, z, gs, trk, step, max_gap):
     return out, who
 
 
-def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP) -> Nodes:
+def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP, between=None) -> Nodes:
+    """between: only read points within these times, in seconds since epoch0."""
     parts, icaos, types, kinds, base = [], [], [], [], 0
     for path in paths:
-        tab = pq.read_table(path, filters=pc.field("cls").isin(list(classes)))
+        want = pc.field("cls").isin(list(classes))
+        if between:
+            a, b = (round((x + epoch0) * 100) for x in between)
+            want &= (pc.field("t") >= a) & (pc.field("t") <= b)
+        tab = pq.read_table(path, filters=want)
         icao = tab["icao"].combine_chunks()
         typ, cls = tab["type"].combine_chunks(), tab["cls"].combine_chunks()
         code = icao.indices.to_numpy()
