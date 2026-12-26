@@ -221,3 +221,9 @@ def test_a_future_date_is_explained_next_to_the_field(page):
     sample(page)
     page.fill("#date", "2099-01-01")
     page.wait_for_function("document.querySelector('[data-error~=date]').textContent.includes('future')")
+
+
+def test_the_self_test_sees_heat_on_the_map(page):
+    report = page.evaluate("window.flyoverSmoke()")
+    assert report["ok"], report
+    assert report["map"]["errors"] == []

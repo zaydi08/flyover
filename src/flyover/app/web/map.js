@@ -79,6 +79,8 @@ export class FlyoverMap {
       container: this.element, style, bounds: [[-125, 24.5], [-66.5, 49.5]], fitBoundsOptions: { padding: 20 },
       dragRotate: false, pitchWithRotate: false, attributionControl: { compact: false }, maxZoom: 17,
     });
+    this.errors = [];
+    this.map.on('error', (e) => { this.errors.push(e.error?.message ?? String(e)); console.warn('map:', e.error); });
     this.map.touchZoomRotate.disableRotation();
     this.map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     this.map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
@@ -170,6 +172,34 @@ export class FlyoverMap {
     return this.run(() => {
       for (const id of ['heat', 'cells']) if (this.map.getLayer(id)) this.map.setFilter(id, level < 1 ? ['<', ['get', 'level'], level] : null);
     });
+  }
+
+  /** What is really on the canvas: used by the self-test, since layers can exist and still draw nothing. */
+  async inspect() {
+    await this.ready;
+    const { map } = this, gl = map.getCanvas().getContext('webgl2') ?? map.getCanvas().getContext('webgl');
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    let frames = 0, going = true;
+    const count = () => { frames++; if (going) requestAnimationFrame(count); };
+    requestAnimationFrame(count);
+    const colors = await new Promise((resolve) => {
+      const read = () => {
+        const w = gl.drawingBufferWidth, height = gl.drawingBufferHeight, px = new Uint8Array(w * height * 4), seen = new Set();
+        gl.readPixels(0, 0, w, height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        for (let i = 0; i < px.length; i += 4 * 97) seen.add((px[i] << 24) | (px[i + 1] << 16) | (px[i + 2] << 8) | px[i + 3]);
+        resolve(seen.size);
+      };
+      map.once('render', read); map.triggerRepaint();
+      setTimeout(() => resolve(-1), 5000);
+    });
+    await new Promise((r) => setTimeout(r, 500));
+    going = false;
+    return {
+      colors, frames, errors: this.errors.slice(0, 5), loaded: map.loaded(), tiles: map.areTilesLoaded(), styled: !!map.isStyleLoaded(),
+      sources: Object.fromEntries(Object.keys(map.getStyle().sources).map((k) => [k, map.isSourceLoaded(k)])),
+      renderer: gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER), lost: gl.isContextLost(), glError: gl.getError(),
+      size: [gl.drawingBufferWidth, gl.drawingBufferHeight], visible: document.visibilityState,
+    };
   }
 
   go(spot) {

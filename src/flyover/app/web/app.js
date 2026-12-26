@@ -538,10 +538,10 @@ window.flyoverSmoke = async () => {
     const view = maps['result-map'];
     await view.ready;
     await new Promise((resolve) => { if (view.map.loaded()) resolve(); else { view.map.once('idle', resolve); setTimeout(resolve, 15000); } });
+    const drawn = await view.inspect(), pins = document.querySelectorAll('.pin').length;
     return {
-      ok: !$('#result').hidden && $('#notice').hidden && document.querySelectorAll('.pin').length > 0 && !!gram.whole,
-      heading: $('#findings h2')?.textContent, notice: $('#notice').textContent.trim(), pins: document.querySelectorAll('.pin').length,
-      streetMap: view.street, heatDrawn: view.map.queryRenderedFeatures({ layers: ['cells'] }).length || !!view.map.getLayer('heat'),
+      ok: !$('#result').hidden && $('#notice').hidden && pins > 0 && !!gram.whole && drawn.colors > 10,
+      heading: $('#findings h2')?.textContent, pins, streetMap: view.street, map: drawn,
     };
   } catch (e) { return { ok: false, error: String(e) }; }
 };
