@@ -94,7 +94,10 @@ def build_index(idx, t, lat, lon):
     for a in range(len(idx)):
         keys[a] = _key(t[idx[a]], lat[idx[a]], lon[idx[a]])
     o = np.argsort(keys)
-    size = 1 << int(np.ceil(np.log2(max(len(idx), 4) * 2)))
+    different = 1
+    for a in range(1, len(o)):
+        different += keys[o[a]] != keys[o[a - 1]]
+    size = 1 << int(np.ceil(np.log2(max(different, 4) * 2)))
     slot = np.full(size, -1, np.int64)
     first = np.zeros(size, np.int64)
     prev = np.int64(-1)
