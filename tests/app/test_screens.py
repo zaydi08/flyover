@@ -71,7 +71,7 @@ def page(browser, address):
     assert not crashes
 
 
-def sample(page, title="Two flyovers, time known to 30 minutes"):
+def sample(page, title="Five flyovers, time known to 30 minutes"):
     page.locator("#samples").get_by_text(title, exact=True).click()
     page.wait_for_selector("#to-flyovers:enabled")
 
@@ -112,7 +112,7 @@ def test_a_file_needs_permission_first(page):
 @pytest.mark.parametrize(
     "title, heading",
     [
-        ("Two flyovers, time known to 30 minutes", "Within about"),
+        ("Five flyovers, time known to 30 minutes", "Within about"),
         ("Three flyovers, time known to 2 hours", "Within about"),
         ("One flyover, time known to 2 hours", "Not enough evidence"),
     ],

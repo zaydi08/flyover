@@ -45,7 +45,8 @@ def test_samples_run_from_start_to_result(name, no_parts):
     result = b.locate(opened["time"], opened["place"], opened["boxes"], [], None)["result"]
     assert result["simulated"] is True
     assert sum(c[2] for c in result["cells"]) + result["spread"] == pytest.approx(1, abs=0.01)
-    assert result["regions"][0]["area_km2"] <= result["regions"][1]["area_km2"]
+    half, most = (r["area_km2"] for r in result["regions"])
+    assert most is None or half <= most  # None: the cells don't hold that much belief
     assert result["spots"][0]["near"]["label"][-4:-2] == ", "
     assert (result["verdict"] == "located") == (result["reason"] is None)
 

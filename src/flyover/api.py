@@ -103,6 +103,11 @@ class Where:
         j = np.clip(np.floor((np.degrees(lon) + 125) * self.states.N).astype(int), 0, self.part.shape[1] - 1)
         return np.where(self.part[i, j], p, -np.inf)
 
+    def any(self):
+        ii, jj = np.nonzero(self.states.grid >= 0)
+        n = self.states.N
+        return bool(np.isfinite(self.ln(*np.radians([24 + (ii + 0.5) / n, -125 + (jj + 0.5) / n]))).any())
+
 
 def zone_grid(windows):
     """For each grid cell, which window its local time gives. Used when the zone is "each spot's own"."""
@@ -493,13 +498,15 @@ def search(request, heard, part, path, progress=None) -> dict:
     audible, minutes = _audible(request, part)
 
     zones, used = zone_grid(windows) if len(windows) > 1 else (None, [0])
+    areas = {i: Where(request["area"], None if zones is None else zones == i) for i in used}
+    used = [i for i in used if len(used) == 1 or areas[i].any()]  # a zone may lie wholly outside the area
     answers = []
     for k, i in enumerate(used):
         a, b = spans[i]
         answers.append(
             sky.find(
                 passes, part[1] - part[0], TimeHint((a + b) / 2, (b - a) / 2, flat=request["prior"] == "flat"),
-                Where(request["area"], None if zones is None else zones == i), SHUFFLES, audible=audible,
+                areas[i], SHUFFLES, audible=audible,
                 progress=progress and (lambda x, k=k: progress((k + x) / len(used))),
             )
         )  # fmt: skip
