@@ -146,3 +146,48 @@ drift problem and was then used to fix it. Results from recordings 4 and 6 had b
 | 4 | held out | 1 | 2 of 30 |
 | 5 | tuning | 3 | 13 of 30 |
 | 6 | held out | 2 | 4 of 30 |
+
+## Finding planes automatically (M5)
+
+- **Method.** On a logarithmic pitch scale, every harmonic of a pass falls along the same curve, and its shape depends
+  only on speed and on distance divided by speed. The detector slides 72 such shapes over the whole recording, then
+  subtracts whatever a perfectly steady tone would explain, so hum scores low. Tones that bend at the same moment
+  become one plane.
+- **Every find needs the user's yes.** The app gets boxes labelled "likely" or "possible", and neither goes to the search
+  unasked, because a false plane can point the map at the wrong place.
+- **Limits.** "Likely" starts at a score of 300. The highest false score on the tuning recordings was 283. "Possible"
+  starts at 150.
+- **Speed.** Scanning a 1-hour recording took 19 seconds on 4 cores, after about 4 seconds to open it.
+
+### Real recordings, none used for tuning
+
+Reproduce with `make detect-bench`, after unpacking AeroSonicDB into `$(DATA)/aerosonicdb`. Tuning used street recordings
+1 to 3 and 40 propeller clips from the dataset's training half. The limits were fixed before this was run, and it was run
+once.
+
+| Clips with one aircraft | Clips | Found, likely | Found, likely or possible |
+|---|---|---|---|
+| Turboprop | 15 | 15 (100%) | 15 |
+| Piston propeller | 7 | 6 (86%) | 6 |
+| Jet | 73 | 9 (12%) | 23 |
+
+| Street recording, 1 hour | Labelled aircraft | Of those, found | Right | Wrong | Unclear |
+|---|---|---|---|---|---|
+| 4, likely | 13 | 6 | 6 | 0 | 0 |
+| 5, likely | 9 | 2 | 2 | 6 | 0 |
+| 6, likely | 11 | 2 | 2 | 1 | 0 |
+| All, likely | 33 | 10 | 10 | 7 | 0 |
+| 4, likely or possible | 13 | 6 | 8 | 6 | 1 |
+| 5, likely or possible | 9 | 5 | 6 | 13 | 0 |
+| 6, likely or possible | 11 | 4 | 5 | 2 | 0 |
+| All, likely or possible | 33 | 15 | 19 | 21 | 1 |
+
+- **Precision** on street recordings is 59% for "likely" (10 of 17) and 48% with "possible" (19 of 40, plus 1 unclear).
+  That is 2.3 and 7 false finds per hour. Six of the 7 "likely" mistakes are in recording 5, and their cause has not been
+  investigated.
+- **Recall** is 21 of 22 for propeller clips and 10 of 33 for labelled aircraft on the street. The street labels do not
+  separate jets from propeller planes, so the share of propeller planes missed there is unknown.
+- The propeller clips were chosen because a person could hear the plane. Faint planes will be found less often.
+- "Right" means a find fell inside a labelled stretch. Two finds can be the same aircraft.
+- All of this is from one city, Adelaide. Other places may sound different.
+- Hum, a siren, stepped music, a passing car and plain noise gave no "likely" find, but those tests are **simulated**.
