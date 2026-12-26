@@ -169,7 +169,7 @@ def keep_for_tests(request, flyovers, spot):
     start, end = api._span(request)
     slack = timedelta(minutes=5)
     table = flights.cut_out([DAY], start - slack, end + slack, api._box(request["area"]), heard_only=False)
-    pq.write_table(table, HERE / f"tests/data/tracks/{DAY}.parquet", compression="zstd", compression_level=19)
+    pq.write_table(table, HERE / f"tests/data/tracks/{DAY}-all.parquet", compression="zstd", compression_level=19)
     grid = Terrain.load(flights.terrain_path())
     south, west = (math.floor(x - 1) for x in spot)
     i, j, size = (south - int(grid.lat0)) * grid.n, (west - int(grid.lon0)) * grid.n, 4 * grid.n

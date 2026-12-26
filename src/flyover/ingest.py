@@ -21,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from numba import njit
 
 from .aircraft import classify, load_types
 from .terrain import Terrain
@@ -32,6 +33,9 @@ MAX_SPEED = 400.0  # m/s; anything faster between two points is a position jump
 # Height of the WGS84 ellipsoid above mean sea level varies from about -8 to -37 m over the
 # contiguous US. One constant is good to ~20 m; see docs/decisions.md.
 GEOID_CONUS_M = -30.0
+# A point is left out when the straight line between its kept neighbours passes this close to it.
+THIN_M, THIN_Z, THIN_GAP = 20.0, 12.0, 25.0
+FORMAT = b"2"  # 2: jets included and straight stretches thinned out
 
 _types: dict = {}
 _terrain: Terrain | None = None
@@ -58,6 +62,29 @@ def drop_jumps(t, lat, lon):
             rejected += dt > 0
         else:
             last, rejected = i, 0
+    return keep
+
+
+@njit(cache=True)
+def thin(t, lat, lon, z, across=THIN_M, up=THIN_Z, gap=THIN_GAP):
+    """Mask of the points worth keeping: the rest lie on straight lines between them, within the tolerances."""
+    n = len(t)
+    keep = np.ones(n, np.bool_)
+    last = 0
+    for i in range(1, n - 1):
+        j = i + 1
+        fits = t[j] - t[last] <= gap
+        m = last + 1
+        while fits and m < j:
+            w = (t[m] - t[last]) / (t[j] - t[last])
+            x = (lon[last] + w * (lon[j] - lon[last]) - lon[m]) * np.cos(np.radians(lat[m]))
+            y = lat[last] + w * (lat[j] - lat[last]) - lat[m]
+            fits = 111195 * np.hypot(x, y) <= across and abs(z[last] + w * (z[j] - z[last]) - z[m]) <= up
+            m += 1
+        if fits:
+            keep[i] = False
+        else:
+            last = i
     return keep
 
 
@@ -105,6 +132,7 @@ def parse_trace(blob: bytes, types: dict, terrain: Terrain):
     if len(idx) < 3:
         return None
     idx = idx[drop_jumps(t[idx], lat[idx], lon[idx])]
+    idx = idx[thin(t[idx], lat[idx], lon[idx], z[idx])]
     return dict(
         icao=icao, type=d.get("t") or "", cls=cls, t=t[idx], lat=lat[idx], lon=lon[idx],
         z=z[idx], gs=gs[idx], trk=trk[idx], geom=both.any() or has_geom.any(),
@@ -167,7 +195,8 @@ def ingest(stream, types_path, terrain_path, out: Path, workers=4, classes="PHJU
         }
     )  # fmt: skip
     pq.write_table(
-        table, out, compression="zstd", compression_level=9, use_dictionary=["icao", "type", "cls"],
+        table.replace_schema_metadata({b"flyover": FORMAT}), out, compression="zstd", compression_level=9,
+        use_dictionary=["icao", "type", "cls"],
         column_encoding={k: "DELTA_BINARY_PACKED" for k in ("t", "lat", "lon", "z", "gs", "trk")},
     )  # fmt: skip
     cls = np.array([r["cls"] for r in parts])

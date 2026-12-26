@@ -201,7 +201,7 @@ def test_a_download_can_be_cancelled_and_gives_up_politely():
 
 def test_a_ready_made_day_is_preferred_and_a_damaged_one_is_not_kept(monkeypatch, tmp_path):
     day = date(2026, 12, 23)
-    content = (DATA / "tracks/2026-12-23.parquet").read_bytes()
+    content = (DATA / "tracks/2026-12-23-all.parquet").read_bytes()
     monkeypatch.setenv("FLYOVER_HOME", str(tmp_path))
     monkeypatch.setattr(flights, "_size", lambda url: len(content))
     monkeypatch.setattr(flights, "_open", lambda url, start=0: Body(content, 200))

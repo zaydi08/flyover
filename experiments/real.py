@@ -1,0 +1,110 @@
+"""How the search does on real public recordings whose places are known.
+
+    python experiments/real.py --passes DIR --flights DIR --data DIR --truth truth.json --split tune --out FILE
+
+passes: one JSON of measured flyovers per recording (sound only), and split.json. The true places are read here to
+make the "within 50 km" hint and to score the answer. The search itself is never given them.
+--shift moves every recording by whole hours, so that nothing can truly match: any place named then is wrong.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+
+from flyover.everywhere import Pass, Sky, verdict
+from flyover.places import PlaceHint, States, TimeHint, distance
+from flyover.terrain import Terrain
+from flyover.tracks import EARTH_R, load_nodes
+
+
+def read(path):
+    d = json.loads(path.read_text())
+    passes = [
+        Pass(p["tca"], p["tca_sd"], p["ln_tau"], p["ln_tau_sd"], p["kind"], confidence=p["confidence"])
+        for p in d["passes"]
+    ]
+    return datetime.fromisoformat(d["start_utc"]).astimezone(UTC), d["length_s"], passes, d.get("audible")
+
+
+def sky_for(flights, start, length, half, terrain):
+    """Flights from every UTC day the window touches."""
+    a, b = start - timedelta(seconds=half + 120), start + timedelta(seconds=half + length + 120)
+    days = [f"{a:%F}"] + ([f"{b:%F}"] if b.date() != a.date() else [])
+    files = [flights / f"{d}.parquet" for d in days if (flights / f"{d}.parquet").exists()]
+    if len(files) < len(days):
+        return None, 0.0
+    epoch0 = datetime(a.year, a.month, a.day, tzinfo=UTC).timestamp()
+    t0, t1 = a.timestamp() - epoch0, b.timestamp() - epoch0
+    return Sky(load_nodes(files, epoch0, classes="PJHU", between=(t0, t1)), terrain), epoch0
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for k in ("passes", "flights", "data", "truth"):
+        p.add_argument(f"--{k}", type=Path, required=True)
+    p.add_argument("--split", default="tune")
+    p.add_argument("--only", nargs="*")
+    p.add_argument("--minutes", type=float, nargs="+", default=[2.5])
+    p.add_argument("--places", nargs="+", default=["50 km", "contiguous US"])
+    p.add_argument("--shift", type=float, nargs="+", default=[0.0], help="hours")
+    p.add_argument("--shuffles", type=int, default=10)
+    p.add_argument("--audible", type=int, default=1)
+    p.add_argument("--quiet", type=float, default=1.0)
+    p.add_argument("--out", type=Path)
+    a = p.parse_args()
+    split = json.loads((a.passes / "split.json").read_text())[a.split]
+    truth = json.loads(a.truth.read_text())
+    terrain = Terrain.load(a.data / "aux" / "dem_conus.npz")
+    states = States.from_geojson(a.data / "aux" / "states.json")
+    for f in sorted(a.passes.glob("*_*.json")):
+        rec = f.name.split("_")[0]
+        if rec not in split or (a.only and rec not in a.only):
+            continue
+        start, length, passes, audible = read(f)
+        la, lo = np.radians(truth[rec])
+        rng = np.random.default_rng(int(rec))
+        ang, r = rng.uniform(0, 2 * np.pi), 5e4 * np.sqrt(rng.uniform(0, 0.5))
+        near = PlaceHint(states, la + r * np.sin(ang) / EARTH_R, lo + r * np.cos(ang) / EARTH_R / np.cos(la), 5e4)
+        for shift in a.shift:
+            s = start + timedelta(hours=shift)
+            sky, epoch0 = sky_for(a.flights, s, length, max(a.minutes) * 60, terrain)
+            for minutes in a.minutes if sky else []:
+                for place in a.places:
+                    t = time.time()
+                    when = TimeHint(s.timestamp() - epoch0, minutes * 60)
+                    got = sky.find(
+                        passes,
+                        length,
+                        when,
+                        near if place == "50 km" else PlaceHint(states),
+                        a.shuffles,
+                        audible=audible if a.audible else None,
+                        quiet=a.quiet,
+                    )
+                    v = verdict(got)
+                    km = np.array([distance(x.lat, x.lon, la, lo) / 1000 for x in got.spots])
+                    share = np.array([x.mass for x in got.spots])
+                    row = dict(
+                        recording=rec, heard=len(passes), minutes=minutes, place=place, shift=shift, said=v["passed"],
+                        km=round(float(km[0]), 2) if len(km) else None,  luck=round(v["luck"], 4), planes=v["planes"],
+                        radius=round(v["radius"] / 1000, 2), clock=round(float(got.spots[0].start - when.centre), 1) if len(km) else None, score=round(got.score, 2),
+                        shuffled=[round(x, 1) for x in sorted(got.shuffled)],
+                        true_mass=round(float(share[km < 1].sum()), 3),
+                        seconds=round(time.time() - t, 1),
+                    )  # fmt: skip
+                    if a.out:
+                        with a.out.open("a") as o:
+                            o.write(json.dumps(row) + "\n")
+                    print(
+                        {k: v for k, v in row.items() if k != "shuffled"}, "luck best", max(row["shuffled"]), flush=True
+                    )
+
+
+if __name__ == "__main__":
+    main()

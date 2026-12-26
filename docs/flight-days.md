@@ -1,5 +1,6 @@
-Aircraft tracks over the contiguous US, one file per UTC day, for Flyover. Each file keeps propeller aircraft,
-helicopters and aircraft of unknown type below 5,500 m above ground.
+Aircraft tracks over the contiguous US, one file per UTC day, for Flyover. Each file keeps every
+aircraft with an engine below 5,500 m above ground, airliners included. Points on straight stretches are left out
+when the line between their neighbours passes within 20 m (12 m in height) of them.
 
 Contains information from [adsb.lol](https://adsb.lol) daily history, made available under the
 [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/). These files are a derived

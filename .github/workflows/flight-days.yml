@@ -1,5 +1,5 @@
 # Turns one adsb.lol day (3 to 4 GB) into the small file the app searches (about 50 to 200 MB)
-# and attaches it to the "flight-days" release. Runs daily, or by hand for any date.
+# and attaches it to the "flight-days-2" release. Runs daily, or by hand for any date.
 name: flight days
 on:
   schedule:
@@ -31,9 +31,9 @@ jobs:
           DAY="${DAY:-$(date -u -d yesterday +%F)}"
           [[ "$DAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "not a date: $DAY"; exit 1; }
           echo "DAY=$DAY" >> "$GITHUB_ENV"
-      - run: python experiments/fetch.py --data data --days "$DAY" --classes PHU
+      - run: python experiments/fetch.py --data data --days "$DAY"
       - name: Publish
         run: |
-          gh release view flight-days > /dev/null 2>&1 || gh release create flight-days --latest=false \
-            --title "Flight days" --notes-file docs/flight-days.md
-          gh release upload flight-days --clobber "data/tracks/$DAY.parquet" data/aux/dem_conus.npz data/aux/types.json
+          gh release view flight-days-2 > /dev/null 2>&1 || gh release create flight-days-2 --latest=false \
+            --title "Flight days, jets included" --notes-file docs/flight-days.md
+          gh release upload flight-days-2 --clobber "data/tracks/$DAY.parquet" data/aux/dem_conus.npz data/aux/types.json
