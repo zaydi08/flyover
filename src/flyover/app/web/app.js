@@ -7,7 +7,7 @@ let maps = {}, FlyoverMap;
 
 const number = (x, digits = 0) => x.toLocaleString('en-US', { maximumFractionDigits: digits });
 const rough = (x) => number(x, x < 10 ? 1 : 0);
-const percent = (p) => (p > 0 && p < 0.01 ? 'under 1%' : `${Math.round(p * 100)}%`);
+const percent = (p) => (p > 0 && p < 0.01 ? 'under 1%' : p > 0.99 ? 'over 99%' : `${Math.round(p * 100)}%`);
 const chosen = (name) => $(`input[name=${name}]:checked`).value;
 const pick = (name, value) => { $(`input[name=${name}][value="${value}"]`).checked = true; };
 
@@ -538,9 +538,9 @@ async function showResult(r) {
 
   const verdict = h('div', { className: 'verdict' },
     h('span', { className: 'tag' }, r.simulated ? 'Simulated' : 'Unproven'),
-    h('h2', {}, located ? `Within about ${reach(first.near_m)} of spot 1, ${first.near.km} km from ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence'),
+    h('h2', {}, located ? `Within about ${reach(first.near_m)} of a spot near ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence'),
     h('p', {}, located
-      ? `${r.planes} planes match there, and the area is ${percent(first.probability)} likely${r.spots.length > 1 ? `. ${r.spots.length - 1} other place${r.spots.length > 2 ? 's' : ''} also fit` : ''}.`
+      ? `${r.planes} planes match there. Spot 1 is ${first.near.km} km from ${first.near.label}, and the area around it is ${percent(first.probability)} likely${r.spots.length > 1 ? `. ${r.spots.length - 1} other place${r.spots.length > 2 ? 's' : ''} also fit` : ''}.`
       : nothing ? `${r.reason} This says nothing about whether the sound could be matched.`
         : !trusted && r.spots.length ? 'The map shows where the sound could fit, not where it was recorded.'
           : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));

@@ -619,7 +619,7 @@ def _cells(lat, lon, share, size):
         col = np.floor(lon / width).astype(np.int64)
         keys, at = np.unique(np.c_[row, col], axis=0, return_inverse=True)
         p = np.bincount(at.ravel(), share)
-        if len(p) <= MAX_CELLS or size >= 8000:
+        if (p > 5e-4 * p.max()).sum() <= MAX_CELLS or size >= 8000:
             break
         size *= 2
     top = np.argsort(-p)[:MAX_CELLS]
