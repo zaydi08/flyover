@@ -21,6 +21,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "flyover.app" = ["web/**"]
+flyover = ["m0_verdicts.json"]
 
 [tool.ruff]
 line-length = 120
