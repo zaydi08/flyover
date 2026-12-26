@@ -20,7 +20,7 @@ from . import inputs
 from .regions import add_regions
 
 WEB = Path(__file__).parent / "web"
-SAMPLES = ("five-flyovers", "three-flyovers", "one-flyover")
+SAMPLES = ("many-flyovers", "few-flyovers", "one-flyover")
 EXTENSIONS = (
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "3gp",
     "wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "caf",

@@ -38,6 +38,7 @@ EPOCH = datetime(2026, 12, 23, tzinfo=UTC).timestamp()
 RATE = 4000
 HARMONICS = ((1, 0.6), (2, 1.0), (3, 0.7), (4, 0.4))
 LONGEST = 20 * 60
+WORDS = "No One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen".split()
 
 
 def listener(nodes, others, terrain, pool, k, rng):
@@ -97,9 +98,11 @@ def record(nodes, terrain, rec, rng):
 
 
 def box(ident, curve, seconds):
-    """What a person would drag around the second harmonic of one plane."""
+    """What a person would drag around the second harmonic of one plane, or None if it is barely in the recording."""
     _, ta, pitch, far = curve
     seen = (far < 1.7 * far.min() + 600) & (ta > 1) & (ta < seconds - 1)
+    if seen.sum() < 2 or np.ptp(ta[seen]) < 5:
+        return None
     ta, pitch = ta[seen], 2 * pitch[seen]
     return {
         "id": f"s{ident}", "flyover": ident,
@@ -134,16 +137,22 @@ def case(seed, k, half_min, nodes, others, terrain, pool):
         picture = session.spectrogram(fmin_hz=20, fmax_hz=800, max_cols=1800, max_rows=400)
         image = picture.pop("image")
         boxes, traces, flyovers = [], {}, []
-        for event in rec.events:
-            curve = min(curves, key=lambda c: abs(c[0] - event.tca))
-            ident = "ABCDEFGH"[len(boxes)]
-            boxes.append(box(ident, curve, seconds))
-            found = session.trace(boxes[-1])
-            if not found["ok"]:
-                raise LookupError(f"flyover {ident} could not be traced: {found['error']}")
+        # Every plane that can be traced is boxed, as a careful person would. One left out would count as silence.
+        for curve in sorted(curves, key=lambda c: c[0]):
+            if len(boxes) == api.MAX_FLYOVERS:
+                break
+            drawn = box("ABCDEFGHIJKLMNOP"[len(boxes)], curve, seconds)
+            if drawn is None:
+                continue
+            found = session.trace(drawn)
             points = [[p["t_s"], p["f_hz"], p["sigma_hz"]] for p in found["points"]]
-            traces[ident] = [[round(t, 2), round(f, 2)] for t, f, _ in points]
-            flyovers.append({**boxes[-1], "points": points})
+            if not found["ok"] or not api.usable(points):
+                continue
+            boxes.append(drawn)
+            traces[drawn["flyover"]] = [[round(t, 2), round(f, 2)] for t, f, _ in points]
+            flyovers.append({**drawn, "points": points})
+        if len(boxes) < k:
+            raise LookupError(f"only {len(boxes)} of {k} flyovers could be traced")
     request = {**inputs.build_request(time, place), "duration_s": seconds, "cuts": [], "unedited": True}
     request["audible"] = session.audible()
     stored = {
@@ -153,8 +162,16 @@ def case(seed, k, half_min, nodes, others, terrain, pool):
     return request, flyovers, spot, stored, image
 
 
-def make(name, title, *what):
-    request, flyovers, spot, stored, image = case(*what)
+def make(name, k, half_min, *sky):
+    """The first seed whose planes can all be traced, whatever the search then says."""
+    for seed in range(1, 100):
+        try:
+            request, flyovers, spot, stored, image = case(seed, k, half_min, *sky)
+            break
+        except LookupError as e:
+            print(f"{name}, seed {seed}: {e}")
+    n, width = len(flyovers), f"{half_min} minutes" if half_min < 60 else f"{half_min // 60} hours"
+    title = f"{WORDS[n]} flyover{'s' if n > 1 else ''}, time known to {width}"
     result = api.locate(request, flyovers, lambda *_: None, simulated=True)
     result["true_spot"] = {"lat": round(spot[0], 5), "lon": round(spot[1], 5)}
     result["cells"] = [[round(a, 5), round(b, 5), float(f"{p:.4g}")] for a, b, p in result["cells"]]
@@ -162,7 +179,7 @@ def make(name, title, *what):
     (OUT / f"{name}.gram.gz").write_bytes(gzip.compress((image & 0xF0).tobytes(), 9, mtime=0))
     (OUT / f"{name}.json").write_text(json.dumps(sample, separators=(",", ":")))
     best = result["spots"][0]
-    if name == "five-flyovers":
+    if name == "many-flyovers":
         keep_for_tests(request, flyovers, spot)
     print(
         f"{name}: {result['verdict']}, near {stored['place']['label']}, {stored['duration_s']:.0f} s long, first spot "
@@ -197,10 +214,9 @@ def main():
     height = nodes.z - terrain(np.degrees(nodes.lat), np.degrees(nodes.lon))
     pool = np.flatnonzero(nodes.known & (height > 150) & (height < 3500))
     sky = nodes, others, terrain, pool
-    # Seeds were not chosen by their outcome: each is the first one tried.
-    make("five-flyovers", "Five flyovers, time known to 30 minutes", 1, 5, 30, *sky)
-    make("three-flyovers", "Three flyovers, time known to 2 hours", 1, 3, 120, *sky)
-    make("one-flyover", "One flyover, time known to 2 hours", 1, 1, 120, *sky)
+    make("many-flyovers", 5, 30, *sky)
+    make("few-flyovers", 3, 120, *sky)
+    make("one-flyover", 1, 120, *sky)
 
 
 if __name__ == "__main__":

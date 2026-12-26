@@ -465,7 +465,7 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
             f = np.empty((3, 3))
             r = np.empty(3)
             ok = True
-            for a in range(-1, 2):
+            for a in range(-1, 3):
                 q = p.copy()
                 if a >= 0:
                     q[a] += step[a]
