@@ -81,7 +81,18 @@ from 23 and 24 December 2026, not from the test days.
   lookup. Two patches give more equations than unknowns, so most false pairs fail before any curve is drawn.
 - **Time slabs.** Start times are searched ten minutes at a time, on all cores. Memory depends on one slab, not on the
   window.
-- **Hints first.** The place and time hints now limit which flights are loaded and searched.
+- **Hints first.** `candidates(..., where)` can skip aircraft too far from the place hint before searching. The app
+  already cuts flights to the hints.
+- **Time and memory**, one question asked the way the app asks it, 4 cores, two or three flyovers, code already compiled:
+
+  | Question | Old | New |
+  |---|---|---|
+  | 50 km, +-2 h (2 recordings) | 10.6, 10.6 s | 2.4, 2.2 s |
+  | Whole US, +-2 h (same 2) | 94, 68 s; 2.1, 1.9 GB | 20, 14 s; 1.7, 1.6 GB |
+  | Whole US, +-6 h (1 of them) | 119 s; 3.4 GB | 26 s; 3.0 GB |
+
+  The memory left is mostly the loaded flights. The first search after installing also compiles the code: 28 s against
+  18 s before.
 - **The old search dropped candidates silently** at 4 million rows. That happened in 3 of 80 December recordings
   over the US at +-6 h. The new one has no such limit.
 - **Not a proof.** The limits in `patches.search` can lose the truth. In 80 recordings, at +-6 h over the whole US, the

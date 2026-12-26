@@ -194,8 +194,8 @@ def _count(days, start, end, box):
 
 
 def _run_seconds(rows):
-    """Rough. Simulated searches on a 4-core machine took 3 to 19 s for 0.1 to 4 million positions."""
-    return 5 + rows / 250_000
+    """Rough. Simulated searches on a 4-core machine took 1 to 36 s for 0.1 to 9 million positions."""
+    return 3 + rows / 250_000
 
 
 def _too_long(days):
