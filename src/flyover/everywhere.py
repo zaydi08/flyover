@@ -48,6 +48,7 @@ ONE_PASS = 40.0  # s, closest points of one plane nearer in time than this are o
 BIN = 5.0  # s, step of the hearing distance over time
 TIME_SD = 1.0  # s, wind and timing errors on each closest approach
 MAX_LUCK, MIN_PLANES, MAX_RADIUS = 0.01, 3, 10e3  # what a match needs before a place is named
+FINE_GRID, ZOOM, ZOOM_PLACES = 400.0, 8e3, 3  # m, m around each, places looked at again after a coarse search
 FLOOR_SD = 100.0  # m, error of any spot that the model doesn't know about
 TAU_SD = 0.15  # and on ln(distance / speed)
 
@@ -459,6 +460,7 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
             H[a, a] = 1 / room**2
         H[2, 2] = 1e-6
         g = -H @ p
+        used = 0
         for j in range(m):
             if who[j] < 0:
                 continue
@@ -483,8 +485,11 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
                     f[:, a] = (y - base) / step[a]
             if not ok:
                 continue
+            used += 1
             H += f.T @ info[j] @ f
             g += f.T @ info[j] @ r
+        if used == 0:
+            return lat, lon, start, np.full((3, 3), np.nan)
         dp = np.linalg.solve(H, g)
         big = max(np.hypot(dp[0], dp[1]) / 600.0, abs(dp[2]) / 8.0, 1.0)
         p += dp / big
@@ -510,6 +515,8 @@ def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, 
             # one plane alone leaves the place free along its track: hold each start to its own cell
             room = 3000.0 if (who >= 0).sum() > 1 else 0.4 * grid_m
             la, lo, st, cov = _solve_place(lat, lon, s, who, nd, track, obs, info, zargs, room)
+            if np.isnan(cov[0, 0]):  # no matched plane has a closest point near here after all
+                break
             t2, q2, w2 = judge(la, lo, st, *args)
             if t2 < total:
                 la, lo, st, t2, q2, w2 = lat, lon, s, total, silent, who
@@ -589,7 +596,7 @@ class Sky:
         """
         n = self.nodes
         if grid_m is None:
-            grid_m = 400.0 if where.area < 2e10 else 1000.0
+            grid_m = FINE_GRID if where.area < 2e10 else 1000.0
         obs, info, ln, sound = arrays(passes, length)
         half = np.repeat(MID[:, None], max(int(np.ceil(length / BIN)), 1), 1)
         for name, kinds in (("propeller", "PHU"), ("jet", "J")):
@@ -613,52 +620,83 @@ class Sky:
         )
         legs = legs[use[legs]]
         nd = (n.t, n.lat, n.lon, n.z)
+        common = (nd, n.track, self.cls, info, ln, sound, MATCH, hear)
+
+        def scan(grid_m, which, near=None, tick=None):
+            """Refined hypotheses for each of the sets in `which`, everywhere or only around some places."""
+            tiles, prior, dla, dlo, ny, nx = self._cells(where, grid_m, near)
+            if not len(tiles):
+                return [np.empty((0, 11 + len(passes)))] * len(which)
+            size = ny * dla
+            first, own = _assign(tiles, size, legs, nd, self.cls, REACH, float(tiles[:, 0].min()))
+            top = []
+            step = max(len(tiles) // 40, 16)
+            for q in range(0, len(tiles), step):
+                if stop and stop():
+                    return None
+                nd_, track_, cls_, *model = common
+                top.append(
+                    sweep(tiles[q : q + step], first[q : q + step + 1], own, dla, dlo, ny, nx, nd_, track_, cls_,
+                          sets[which], *model, prior[q : q + step], t0, t1, length, 0.6, grid_m, quiet, keep,
+                          self.terrain.args, REACH)
+                )  # fmt: skip
+                if tick:
+                    tick(min(1, (q + step) / len(tiles)))
+            top = np.concatenate(top)
+            tile = np.repeat(np.arange(len(tiles)), keep)
+            out = []
+            for i, u in enumerate(which):
+                t = top[:, i].reshape(-1, 4)
+                o = np.argsort(-t[:, 0])[: polish if u == 0 else max(polish // 5, 50)]
+                o = o[np.isfinite(t[o, 0])]
+                reach = np.c_[first[tile[o]], first[tile[o] + 1]]
+                nd_, track_, cls_, _, *model = common
+                out.append(
+                    refine(t[o, 1:4], reach, own, nd_, track_, cls_, sets[u], info, *model, length, half, GAINS, quiet,
+                           REACH, self.terrain.args, grid_m)
+                )  # fmt: skip
+            return out
+
+        rows = scan(grid_m, list(range(len(sets))), tick=(lambda x: progress(0.9 * x)) if progress else None)
+        if rows is None:
+            return None
+        if grid_m > FINE_GRID:  # a wide search uses a coarse grid, so look again, closer, around its best places
+            for u in range(len(sets)):
+                best = []
+                for x in self._sum_up(rows[u], when, where)[0]:
+                    if all(distance(x.lat, x.lon, *y) > ZOOM for y in best):
+                        best.append((x.lat, x.lon))
+                    if len(best) == ZOOM_PLACES:
+                        break
+                if best:
+                    more = scan(FINE_GRID, [u], best)
+                    if more is None:
+                        return None
+                    rows[u] = np.concatenate([rows[u], more[0]])
+        out = [self._sum_up(r, when, where) for r in rows]
+        if progress:
+            progress(1.0)
+        return Found(out[0][0], out[0][1], [x[1] for x in out[1:]], out[0][2])
+
+    def _cells(self, where, grid_m, near):
+        """Tiles of 32 by up to 32 cells that hold any allowed place, and ln prior of each cell."""
         cells = 32
         dla = grid_m / EARTH_R
         size = cells * dla
         tiles = self._tiles(where, size)
+        if near is not None and len(tiles):
+            mid = tiles + size / 2
+            tiles = tiles[np.any([distance(mid[:, 0], mid[:, 1], *x) < ZOOM + size * EARTH_R for x in near], 0)]
         # square tiles in degrees, so cells get narrower to the north; keep them near grid_m by using fewer
         r = (np.arange(cells) + 0.5) * dla
         lat = tiles[:, 0, None, None] + r[None, :, None]
-        nx = max(int(round(cells * np.cos(np.median(tiles[:, 0])))), 4)
+        nx = max(int(round(cells * np.cos(np.median(tiles[:, 0])))), 4) if len(tiles) else cells
         dlo = size / nx
         lon = tiles[:, 1, None, None] + ((np.arange(nx) + 0.5) * dlo)[None, None, :]
         lat, lon = np.broadcast_to(lat, (len(tiles), cells, nx)), np.broadcast_to(lon, (len(tiles), cells, nx))
-        prior = where.ln(lat, lon).reshape(len(tiles), -1)
+        prior = where.ln(lat, lon).reshape(len(tiles), cells * nx)
         on = np.isfinite(prior).any(1)
-        tiles, prior = tiles[on], prior[on]
-        base = float(np.floor(tiles[:, 0].min() / size) * size) if len(tiles) else 0.0
-        first, legs = _assign(tiles, size, legs, nd, self.cls, REACH, base)
-        shared = (info, ln, sound, MATCH, hear)
-        top = []
-        step = max(len(tiles) // 40, 16)
-        for q in range(0, len(tiles), step):
-            if stop and stop():
-                return None
-            top.append(
-                sweep(tiles[q : q + step], first[q : q + step + 1], legs, dla, dlo, cells, nx, nd, n.track, self.cls,
-                      sets, *shared, prior[q : q + step], t0, t1, length, 0.6, grid_m, quiet, keep,
-                      self.terrain.args, REACH)
-            )  # fmt: skip
-            if progress:
-                progress(0.9 * min(1, (q + step) / len(tiles)))
-        top = np.concatenate(top)
-        out = []
-        for u in range(len(sets)):
-            t = top[:, u].reshape(-1, 4)
-            tile = np.repeat(np.arange(len(tiles)), keep)
-            o = np.argsort(-t[:, 0])[: polish if u == 0 else max(polish // 5, 50)]
-            o = o[np.isfinite(t[o, 0])]
-            near = np.c_[first[tile[o]], first[tile[o] + 1]]
-            rows = refine(
-                t[o, 1:4], near, legs, nd, n.track, self.cls, sets[u], *shared, length, half, GAINS, quiet, REACH,
-                self.terrain.args, grid_m,
-            )  # fmt: skip
-            out.append(self._sum_up(rows, when, where))
-        found = Found(out[0][0], out[0][1], [x[1] for x in out[1:]], out[0][2])
-        if progress:
-            progress(1.0)
-        return found
+        return tiles[on], prior[on], dla, dlo, cells, nx
 
     def _sum_up(self, rows, when, where):
         """Hypotheses to spots with probabilities."""
