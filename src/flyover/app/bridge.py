@@ -62,6 +62,9 @@ def load_audio():
     return AudioSession
 
 
+TOO_WEAK = "Can't be used: this line is too short or too faint to measure. Box a longer, clearer one."
+
+
 def load_engine():
     """The locator (``estimate`` and ``locate``), or None while it is not in this build."""
     try:
@@ -220,7 +223,11 @@ class Bridge:
     def trace(self, box):
         if not self._sample:
             result = self._need_session().trace(box)
-            return {"trace": {**result, "points": [[p["t_s"], p["f_hz"], p["sigma_hz"]] for p in result["points"]]}}
+            points = [[p["t_s"], p["f_hz"], p["sigma_hz"]] for p in result["points"]]
+            engine = load_engine()
+            if result["ok"] and engine and not engine.usable(points):
+                result |= {"ok": False, "error": TOO_WEAK}
+            return {"trace": {**result, "points": points}}
         middle = (box["f_low_hz"] + box["f_high_hz"]) / 2
         found = []
         for points in self._sample["traces"].values():

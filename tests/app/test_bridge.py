@@ -126,3 +126,18 @@ def test_closing_forgets_the_recording(no_parts):
     b.open_sample(SAMPLES[0])
     b.close_recording()
     assert not b.spectrogram(None, None, 100)["ok"]
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_a_traced_box_the_search_cannot_use_says_so(monkeypatch, fits):
+    class Session:
+        def trace(self, box):
+            return {"id": "a", "ok": True, "points": [{"t_s": 1, "f_hz": 90, "sigma_hz": 1}], "warnings": []}
+
+    engine = Engine(None)
+    engine.usable = lambda points: fits
+    monkeypatch.setattr(module, "load_engine", lambda: engine)
+    b = Bridge()
+    b._session = Session()
+    trace = b.trace({"id": "a"})["trace"]
+    assert trace["ok"] is fits and ("Can't be used" in trace.get("error", "")) is not fits
