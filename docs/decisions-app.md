@@ -22,28 +22,30 @@
 - **Nothing is invented.** With no engine, aircraft counts, run time and results stay blank and the button is off.
 - **The samples use real flights** of 23 December 2026, a day used for tuning and never for testing. `packaging/make_sample.py`
   puts a random listener near them, synthesizes the sound, and handles it like any file: the app's tracing and search
-  produce the stored answer, right or wrong. They carry a "Simulated" label. They do not measure accuracy; M0 does.
-- **Flights are cut to the area and time span before searching** (plus 25 km and 2 minutes). On this project's 4-core Linux
-  machine, searches of 50 km, one state and the whole contiguous US, within 30 minutes to 2 hours, took 3 to 18 s and
-  under 1 GB. Wider ones are not measured yet.
+  produce the stored answer, right or wrong. They carry a "Simulated" label. They do not measure accuracy.
+  Jets are not synthesized, so the listener is put where none passes within 7 km.
+- **Flights are cut to the area and time span before searching** (plus 25 km and 2 minutes). On this project's 4-core
+  Linux machine, one simulated recording with 6 planes took 8 s for 50 km and ± 30 minutes, 86 s for the whole
+  contiguous US, and 244 s for the whole US and ± 2 hours, with up to 1.8 GB of memory. The first search on a
+  computer took 33 s more, because it compiles the search.
 - **Each search runs in its own process**, so Cancel works at once and its memory is returned.
 - **Flight days are fetched when a search needs them**, after the button says how big the download is. The
   project's own ready-made file (about 0.1 GB) is tried first. For other days the 2 to 4 GB adsb.lol archive is streamed
   through `flyover.ingest` and never saved, which leaves 0.2 to 0.3 GB per day in Application Support. A search
   may touch at most 3 UTC days.
-- **"No flight data here" is its own answer**: outside the contiguous US, a day not published, or no low propeller plane
+- **"No flight data here" is its own answer**: outside the contiguous US, a day not published, or no low plane
   recorded in the area and time span. It is never reported as weak evidence.
 - **Traced points are averaged per second.** They come 0.4 to 0.8 s apart and overlap, and the search assumes one independent
   reading per second. Counting them all made it 99% sure of a wrong spot in one simulated recording.
-- **"Located" needs 50% within 1 km for two or more flyovers, and 95% for one**, which nothing can cross-check. In
-  simulated sound files of 23 December flights (50 km, ± 2 h), one flyover passed 50% in 6 of 24, and one of those six was
-  wrong, at 91%. With two or three flyovers, 10 of 12 that could be traced were located, all within 100 m. The 95% was chosen
-  on these recordings, so it still needs a test on others.
-- **A real file is never "located" without a chance check.** The first real tests (three public US recordings,
-  2026-12-26) never found the right place; one answer was 97% sure of a spot 1,376 km away, and wrong dates looked
-  about as convincing as the right one. Until the search reports a passed comparison (`chance.passed`), real files get "Not
-  enough evidence", a warning, and possible places without percentages. The bundled simulated samples are unaffected.
-  The check repeats the search with the same sounds at shuffled times, so it needs no extra downloads.
+- **A place is named only when `everywhere.verdict` passes**: at least 3 matched planes, a radius of at most 10 km that
+  holds 80% of the probability, and a chance of luck under 1%, from repeating the search with the same sounds at
+  shuffled times. The radius is always shown.
+- **An exact start time still means ± 2.5 minutes**, because real recorder clocks were up to 2 minutes off.
+- **An echo within 15 s of a falling tone is the same plane** and is counted once. That limit is a judgement.
+- **Why the old search was replaced.** Its first real tests (three public US recordings, 2026-12-26) never found the
+  right place; one answer was 97% sure of a spot 1,376 km away, and wrong dates looked about as convincing as the
+  right one. `api.TESTED` keeps every real file at "Not enough evidence" until the new search has been counted on
+  real recordings it was never tuned on.
 - **A box is judged when it is drawn**, by the same fit the search uses. A traced line that can't be measured is refused in the
   table with the reason, and the search button, with its download, stays off while no box is usable.
 - **Cuts.** Flyovers on two sides of a cut are not combined. The side with more flyovers is used, and the app says so.
@@ -51,8 +53,7 @@
 - **ffmpeg is built from source** by `packaging/build_ffmpeg.sh` and shipped inside the app, so nobody has to install
   it. Ready-made builds usually include GPL parts and are far larger. Ours is LGPL, has no network code, and reads
   every format FFmpeg handles by itself.
-- **Forecast before a search.** The M0 table (simulated) says how often hints like these were enough. Hints between
-  two rows use the wider one, and hints wider than anything tested say so.
+- **No forecast before a search.** The M0 table describes the old search, so the app no longer shows it.
 - **Known gap:** the packaged app is built for Apple silicon only.
 
 ## Data sources
