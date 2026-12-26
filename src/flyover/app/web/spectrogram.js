@@ -2,8 +2,8 @@
 import { clock } from './bridge.js';
 
 const LEFT = 52, BOTTOM = 24, TOP = 8, HANDLE = 7, MIN_T = 3, MIN_F = 3;
-/** Pitches worth looking at, Hz. A jet shows as bands that sink and climb again, a propeller plane as a falling line. */
-export const BANDS = { propeller: [20, 1000], jet: [200, 3500] };
+/** Pitches worth looking at, Hz. Jets are heard higher up than propeller planes. */
+export const BANDS = { propeller: [20, 1000], jet: [200, 5000] };
 const STOPS = [[0, 12, 18, 25], [0.35, 20, 48, 74], [0.6, 36, 110, 140], [0.8, 126, 196, 190], [1, 250, 246, 220]];
 const LUT = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {

@@ -29,7 +29,7 @@ TYPES = "https://raw.githubusercontent.com/wiedehopf/tar1090-db/master/db/icao_a
 WHOLE = "tar"  # days under 2 GB are one file, larger ones are split
 PARTS = ("tar.aa", "tar.ab", "tar.ac", "tar.ad", "tar.ae")
 MAX_DAYS = 3
-HEARD = ("P", "U")  # propeller planes and unknown types, the ones the search uses
+HEARD = ("P", "J", "H", "U")  # propeller planes, jets, helicopters and unknown types: all the search uses
 
 _sizes: dict = {}
 

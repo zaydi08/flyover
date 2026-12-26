@@ -17,11 +17,10 @@ from pathlib import Path
 
 from .. import __version__
 from . import inputs
-from .outlook import outlook
 from .regions import add_regions
 
 WEB = Path(__file__).parent / "web"
-SAMPLES = ("two-flyovers", "three-flyovers", "one-flyover")
+SAMPLES = ("five-flyovers", "three-flyovers", "one-flyover")
 EXTENSIONS = (
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "3gp",
     "wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "caf",
@@ -63,7 +62,7 @@ def load_audio():
     return AudioSession
 
 
-BANDS = {"propeller": (20, 1000), "jet": (200, 3500)}  # Hz, as in web/spectrogram.js
+BANDS = {"propeller": (20, 1000), "jet": (200, 5000)}  # Hz, as in web/spectrogram.js
 TOO_WEAK = "Can't be used: this line is too short or too faint to measure. Box a longer, clearer one."
 
 
@@ -180,7 +179,7 @@ class Bridge:
     def check_hints(self, time, place):
         request = inputs.build_request(time, place)
         if request["needs_zone"]:
-            return {"request": request, "estimate": None, "saving": None, "outlook": None}
+            return {"request": request, "estimate": None, "saving": None}
         estimate = None
         engine = load_engine()
         if self._sample:
@@ -191,7 +190,6 @@ class Bridge:
             "request": request,
             "estimate": estimate,
             "saving": inputs.biggest_saving(request),
-            "outlook": outlook(request),
         }
 
     @answer

@@ -112,8 +112,8 @@ def test_a_file_needs_permission_first(page):
 @pytest.mark.parametrize(
     "title, heading",
     [
-        ("Two flyovers, time known to 30 minutes", "Most likely"),
-        ("Three flyovers, time known to 2 hours", "Most likely"),
+        ("Two flyovers, time known to 30 minutes", "Within about"),
+        ("Three flyovers, time known to 2 hours", "Within about"),
         ("One flyover, time known to 2 hours", "Not enough evidence"),
     ],
 )
@@ -424,7 +424,7 @@ def test_jets_have_their_own_picture_and_boxes(page, tmp_path):
     def picture(route):
         band = json.loads(route.request.post_data)[3]
         asked.append(band)
-        low, high = {"propeller": (20, 1000), "jet": (200, 3500)}[band]
+        low, high = {"propeller": (20, 1000), "jet": (200, 5000)}[band]
         route.fulfill(json={"ok": True, **gram, "f0_hz": low, "df_hz": (high - low) / 20})
 
     def traced(route):

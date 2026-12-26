@@ -2,7 +2,7 @@
 
     FLYOVER_HOME=DIR python packaging/make_sample.py
 
-DIR must hold dem_conus.npz and tracks/2026-12-23.parquet. For each sample a random listener is put near real
+DIR must hold dem_conus.npz and tracks/2026-12-23-all.parquet. For each sample a random listener is put near real
 propeller flights of that day (a day used for tuning, never for testing). The sound those planes would make
 there is synthesized with wind, hum and voices over it, saved as a sound file, and then handled exactly like a
 file a person opens: the app's own tracing measures the boxes and its own search finds the spot.
@@ -37,18 +37,26 @@ DAY = date(2026, 12, 23)
 EPOCH = datetime(2026, 12, 23, tzinfo=UTC).timestamp()
 RATE = 4000
 HARMONICS = ((1, 0.6), (2, 1.0), (3, 0.7), (4, 0.4))
-LONGEST = 15 * 60
+LONGEST = 20 * 60
 
 
-def listener(nodes, terrain, pool, k, rng):
-    """Somewhere in the US that hears k clean passes within a quarter of an hour."""
+def listener(nodes, others, terrain, pool, k, rng):
+    """Somewhere in the US that hears k clean propeller passes within 20 minutes, and no jet or helicopter.
+
+    The sample's sound has propeller planes only, so a jet missing from it would count as silence against the spot.
+    """
     grid = api.us_grid()
     while True:
         rec = draw_recording(
             nodes, terrain, pool, k, rng, SETTINGS["typical"], 15 * 3600, 21 * 3600, span=LONGEST - 200,
             accept=lambda a, b: grid(a, b) >= 0,
         )  # fmt: skip
-        if inputs.nearest_place(*np.degrees([rec.lat, rec.lon]))["km"] < 30:
+        n, ground = others, elevation(np.degrees(rec.lat), np.degrees(rec.lon), *terrain.args)
+        loud = find_passes(
+            n.t, n.lat, n.lon, n.z, n.vx, n.vy, n.vz, rec.lat, rec.lon, ground,
+            rec.start - 60, rec.start + LONGEST, 7000.0, STEP,
+        )  # fmt: skip
+        if not len(loud) and inputs.nearest_place(*np.degrees([rec.lat, rec.lon]))["km"] < 30:
             return rec
 
 
@@ -100,10 +108,10 @@ def box(ident, curve, seconds):
     }  # fmt: skip
 
 
-def case(seed, k, half_min, nodes, terrain, pool):
+def case(seed, k, half_min, nodes, others, terrain, pool):
     """One simulated recording: (request, flyovers as the app sends them, true spot, what the sample file stores)."""
     rng = np.random.default_rng([seed, k])
-    rec = listener(nodes, terrain, pool, k, rng)
+    rec = listener(nodes, others, terrain, pool, k, rng)
     sound, curves, seconds = record(nodes, terrain, rec, rng)
     spot = [float(x) for x in np.degrees([rec.lat, rec.lon])]
     town = inputs.nearest_place(*spot)["label"]
@@ -128,7 +136,7 @@ def case(seed, k, half_min, nodes, terrain, pool):
         boxes, traces, flyovers = [], {}, []
         for event in rec.events:
             curve = min(curves, key=lambda c: abs(c[0] - event.tca))
-            ident = "ABC"[len(boxes)]
+            ident = "ABCDEFGH"[len(boxes)]
             boxes.append(box(ident, curve, seconds))
             found = session.trace(boxes[-1])
             if not found["ok"]:
@@ -137,6 +145,7 @@ def case(seed, k, half_min, nodes, terrain, pool):
             traces[ident] = [[round(t, 2), round(f, 2)] for t, f, _ in points]
             flyovers.append({**boxes[-1], "points": points})
     request = {**inputs.build_request(time, place), "duration_s": seconds, "cuts": [], "unedited": True}
+    request["audible"] = session.audible()
     stored = {
         "duration_s": round(seconds, 1), "boxes": boxes, "traces": traces, "time": time, "place": place,
         "spectrogram": {**picture, "rows": image.shape[0], "cols": image.shape[1], "cuts": []},
@@ -153,12 +162,13 @@ def make(name, title, *what):
     (OUT / f"{name}.gram.gz").write_bytes(gzip.compress((image & 0xF0).tobytes(), 9, mtime=0))
     (OUT / f"{name}.json").write_text(json.dumps(sample, separators=(",", ":")))
     best = result["spots"][0]
-    if name == "two-flyovers":
+    if name == "five-flyovers":
         keep_for_tests(request, flyovers, spot)
     print(
         f"{name}: {result['verdict']}, near {stored['place']['label']}, {stored['duration_s']:.0f} s long, first spot "
         f"{inputs.distance_km(best['lat'], best['lon'], *spot):.2f} km from the truth at {best['probability']:.1%}, "
-        f"90% region {result['area90_km2']:.3g} km2, {sample['n_aircraft']} aircraft, "
+        f"radius {result['radius_m']} m, {result['planes']} planes matched, {sample['n_aircraft']} aircraft, "
+        f"score {result['chance']['score']:.1f}, shuffled at most {max(result['chance']['wrong_date_scores']):.1f}, "
         f"gaps between curves {[e.get('fit_error_hz') for e in result['evidence']]} Hz"
     )
 
@@ -182,13 +192,15 @@ def keep_for_tests(request, flyovers, spot):
 
 def main():
     nodes = load_nodes([flights.day_path(DAY)], EPOCH)
+    others = load_nodes([flights.day_path(DAY)], EPOCH, classes="JH")
     terrain = Terrain.load(flights.terrain_path())
     height = nodes.z - terrain(np.degrees(nodes.lat), np.degrees(nodes.lon))
     pool = np.flatnonzero(nodes.known & (height > 150) & (height < 3500))
+    sky = nodes, others, terrain, pool
     # Seeds were not chosen by their outcome: each is the first one tried.
-    make("two-flyovers", "Two flyovers, time known to 30 minutes", 1, 2, 30, nodes, terrain, pool)
-    make("three-flyovers", "Three flyovers, time known to 2 hours", 1, 3, 120, nodes, terrain, pool)
-    make("one-flyover", "One flyover, time known to 2 hours", 1, 1, 120, nodes, terrain, pool)
+    make("five-flyovers", "Five flyovers, time known to 30 minutes", 1, 5, 30, *sky)
+    make("three-flyovers", "Three flyovers, time known to 2 hours", 1, 3, 120, *sky)
+    make("one-flyover", "One flyover, time known to 2 hours", 1, 1, 120, *sky)
 
 
 if __name__ == "__main__":
