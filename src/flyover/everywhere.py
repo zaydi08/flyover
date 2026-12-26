@@ -1,0 +1,644 @@
+"""Ask every place what it would have heard, and compare that with what was heard.
+
+The other search starts from the recording and builds places out of pairs of matching planes. This one starts
+from the sky. Each plane that passes a grid cell gives one entry there: when its closest point is heard, how far
+away it was, how fast it flew and the chance that a recorder would have picked it up. For one cell and one start
+time the whole recording is then judged at once:
+
+    ln score = sum over heard passes of ln(chance of hearing this plane * fit / rate of unexplained passes)
+             + sum over planes that should have been heard but weren't of ln(1 - chance of hearing them)
+
+So any number of passes can be used, each may be missing from the flight data, and silence counts, but only as
+much as the planes in it could have been heard. Cells cost one entry per plane that passes them, which keeps the
+whole country within reach of a laptop.
+
+Luck is measured by asking the same question again with the same passes moved to shuffled times.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from numba import njit, prange
+
+from .terrain import elevation
+from .tracks import EARTH_R, MAX_GAP
+
+C = 340.0
+KINDS = {"P": 0, "J": 1, "H": 2, "U": 3}
+REACH = np.array([6000.0, 9000.0, 5000.0, 6000.0])  # m, slant distance beyond which a pass is ignored, by class
+# Chance of hearing a pass: PMAX / (1 + exp((distance - MID) / WIDTH)), by class.
+PMAX = np.array([0.7, 0.7, 0.6, 0.5])
+MID = np.array([2500.0, 4500.0, 2000.0, 2500.0])
+WIDTH = np.array([700.0, 1000.0, 600.0, 800.0])
+# ln weight for a pass that sounds like (row: propeller, jet, unsure) being a plane of class (column).
+MATCH = np.log(np.array([[1.0, 0.02, 0.3, 0.5], [0.1, 1.0, 0.05, 0.5], [1.0, 1.0, 1.0, 1.0]]))
+SOUNDS = {"propeller": 0, "jet": 1}
+QUIET = 0.5  # weight of silence; 1 would trust the hearing model completely
+UNEXPLAINED = 0.5  # share of heard passes expected to have no plane in the flight data
+LN_TAU = (2.9, 0.8)  # ln(distance / speed) of passes in general: mean and sd
+LN_V_SPAN = 1.6
+TIME_SD = 1.0  # s, wind and timing errors on each closest approach
+TAU_SD = 0.15  # and on ln(distance / speed)
+
+
+@dataclass
+class Pass:
+    """One heard flyover. tau = closest distance / speed, in seconds. v is None when the sound doesn't give it."""
+
+    tca: float
+    tca_sd: float
+    ln_tau: float
+    ln_tau_sd: float
+    sounds: str = ""
+    ln_v: float | None = None
+    cov: np.ndarray | None = None  # of (tca, ln tau, ln v), when v is known
+
+
+@dataclass
+class Spot:
+    lat: float  # radians
+    lon: float
+    start: float
+    ln_score: float  # evidence of the match, before the hints
+    mass: float  # share of the probability
+    cov: np.ndarray  # of (east, north, start)
+    tracks: list  # plane matched to each pass, -1 for none
+    quiet: float  # ln penalty for planes that should have been heard
+
+
+@dataclass
+class Found:
+    spots: list
+    score: float  # ln of the average score over the hints: how much better than "nothing matches anywhere"
+    shuffled: list = field(default_factory=list)
+    nothing: float = 1.0  # probability left on "no place explains this"
+
+
+def arrays(passes, length):
+    """Observations, information matrices and ln normalisers (relative to an unexplained pass) of the passes."""
+    n = len(passes)
+    obs, info, ln = np.zeros((n, 3)), np.zeros((n, 3, 3)), np.zeros(n)
+    sound = np.array([SOUNDS.get(p.sounds, 2) for p in passes])
+    rate = np.log(max(UNEXPLAINED * n, 0.5) / length)
+    for i, p in enumerate(passes):
+        obs[i, 0], obs[i, 1] = p.tca, p.ln_tau
+        other = rate - 0.5 * ((p.ln_tau - LN_TAU[0]) / LN_TAU[1]) ** 2 - np.log(LN_TAU[1] * np.sqrt(2 * np.pi))
+        if p.ln_v is None:
+            c = np.diag([p.tca_sd**2 + TIME_SD**2, p.ln_tau_sd**2 + TAU_SD**2])
+            info[i, :2, :2] = np.linalg.inv(c)
+            ln[i] = -np.log(2 * np.pi) - 0.5 * np.linalg.slogdet(c)[1] - other
+        else:
+            c = p.cov + np.diag([TIME_SD**2, TAU_SD**2, 0.03**2])
+            obs[i, 2] = p.ln_v
+            info[i] = np.linalg.inv(c)
+            ln[i] = -1.5 * np.log(2 * np.pi) - 0.5 * np.linalg.slogdet(c)[1] - other + np.log(LN_V_SPAN)
+    return obs, info, ln, sound
+
+
+@njit(cache=True)
+def _legs(t, lat, lon, z, track, cls, reach, floor):
+    """Start node of every usable stretch between two neighbouring nodes low enough to hear."""
+    keep = np.zeros(len(t), np.bool_)
+    for i in range(len(t) - 1):
+        if track[i] == track[i + 1] and 0 < t[i + 1] - t[i] <= MAX_GAP:
+            keep[i] = z[i] - floor[i] < reach[cls[i]]
+    return np.flatnonzero(keep)
+
+
+@njit(cache=True)
+def _direction(i, nd, track):
+    """Unit heading at a node, averaged over the stretches on both sides, so neighbouring strips share an edge."""
+    t, lat, lon = nd[0], nd[1], nd[2]
+    a = i - 1 if i > 0 and track[i - 1] == track[i] and t[i] - t[i - 1] <= MAX_GAP else i
+    b = i + 1 if i + 1 < len(t) and track[i + 1] == track[i] and t[i + 1] - t[i] <= MAX_GAP else i
+    x, y = (lon[b] - lon[a]) * np.cos(lat[i]), lat[b] - lat[a]
+    r = np.hypot(x, y)
+    return (x / r, y / r) if r > 0 else (1.0, 0.0)
+
+
+@njit(cache=True)
+def closest(i, lat0, lon0, h0, nd, track, walk):
+    """Closest approach to a listener near node i: (node, arrival time, distance, speed), node -1 if none."""
+    t, lat, lon, z = nd[0], nd[1], nd[2], nd[3]
+    cl = np.cos(lat0) * EARTH_R
+    for _ in range(walk):
+        j = i + 1
+        if j >= len(t) or track[j] != track[i] or t[j] - t[i] > MAX_GAP:
+            return -1, 0.0, 0.0, 0.0
+        x0, y0, z0 = (lon[i] - lon0) * cl, (lat[i] - lat0) * EARTH_R, z[i] - h0
+        x1, y1, z1 = (lon[j] - lon0) * cl, (lat[j] - lat0) * EARTH_R, z[j] - h0
+        dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
+        l2 = dx * dx + dy * dy + dz * dz
+        if l2 <= 0:
+            return -1, 0.0, 0.0, 0.0
+        w = -(x0 * dx + y0 * dy + z0 * dz) / l2
+        if w < -0.02 and i > 0 and track[i - 1] == track[i] and t[i] - t[i - 1] <= MAX_GAP:
+            i -= 1
+            continue
+        if w > 1.02:
+            i += 1
+            continue
+        w = min(max(w, 0.0), 1.0)
+        r = np.sqrt((x0 + w * dx) ** 2 + (y0 + w * dy) ** 2 + (z0 + w * dz) ** 2)
+        return i, t[i] + w * (t[j] - t[i]) + r / C, r, np.sqrt(l2) / (t[j] - t[i])
+    return -1, 0.0, 0.0, 0.0
+
+
+@njit(cache=True)
+def _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach, count, out, zargs, ground):
+    """Entries of one stretch: every cell of this tile whose closest approach falls on it."""
+    t, lat, lon, z = nd[0], nd[1], nd[2], nd[3]
+    j = i + 1
+    k = np.cos(la0 + 0.5 * ny * dla)
+    ux0, uy0 = _direction(i, nd, track)
+    ux1, uy1 = _direction(j, nd, track)
+    y0, y1 = lat[i] * EARTH_R, lat[j] * EARTH_R
+    x0, x1 = lon[i] * k * EARTH_R, lon[j] * k * EARTH_R
+    gy, gx = dla * EARTH_R, dlo * k * EARTH_R
+    oy, ox = (la0 + 0.5 * dla) * EARTH_R, (lo0 + 0.5 * dlo) * k * EARTH_R
+    dx, dy, dz = x1 - x0, y1 - y0, z[j] - z[i]
+    dt = t[j] - t[i]
+    speed = np.sqrt(dx * dx + dy * dy + dz * dz) / dt
+    n = 0
+    r0 = max(int(np.ceil((min(y0, y1) - reach - oy) / gy)), 0)
+    r1 = min(int(np.floor((max(y0, y1) + reach - oy) / gy)), ny - 1)
+    for r in range(r0, r1 + 1):
+        y = oy + r * gy
+        lo, hi = min(x0, x1) - reach, max(x0, x1) + reach
+        # ahead of the first edge: (x - x0) ux0 + (y - y0) uy0 >= 0; behind the second: the same < 0
+        for ux, b, sign in ((ux0, ux0 * x0 - uy0 * (y - y0), 1.0), (ux1, ux1 * x1 - uy1 * (y - y1), -1.0)):
+            s, v = sign * ux, sign * b
+            if abs(s) < 1e-6:
+                if v > 0:
+                    hi = lo - 1
+            elif s > 0:
+                lo = max(lo, v / s)
+            else:
+                hi = min(hi, v / s)
+        c0, c1 = max(int(np.ceil((lo - ox) / gx)), 0), min(int(np.floor((hi - ox) / gx)), nx - 1)
+        for c in range(c0, c1 + 1):
+            x = ox + c * gx
+            f0 = (x - x0) * ux0 + (y - y0) * uy0
+            f1 = (x - x1) * ux1 + (y - y1) * uy1
+            w = f0 / (f0 - f1) if f0 > f1 else 0.5
+            h = z[i] + w * dz - ground[r, c]
+            d = np.sqrt((x0 + w * dx - x) ** 2 + (y0 + w * dy - y) ** 2 + h * h)
+            if d > reach or h < 0:
+                continue
+            if not count:
+                out[n, 0], out[n, 1] = r * nx + c, t[i] + w * dt + d / C
+                out[n, 2], out[n, 3], out[n, 4] = d, speed, i
+            n += 1
+    return n
+
+
+@njit(cache=True)
+def p_hear(d, k, gain, pmax, mid, width):
+    return pmax[k] / (1 + np.exp((d - mid[k] * gain) / width[k]))
+
+
+@njit(cache=True)
+def _fit(e, j, start, obs, info, ln, sound, match, k, soft):
+    """ln evidence that pass j is this entry (arrival, distance, speed), without the chance of hearing it."""
+    a, b = e[0] - start - obs[j, 0], np.log(e[1] / e[2]) - obs[j, 1]
+    v = np.log(e[2]) - obs[j, 2]
+    w = info[j]
+    q = w[0, 0] * a * a + w[1, 1] * b * b + 2 * w[0, 1] * a * b
+    if w[2, 2] > 0:
+        q += w[2, 2] * v * v + 2 * v * (w[0, 2] * a + w[1, 2] * b)
+    return ln[j] + match[sound[j], k] - 0.5 * q / soft
+
+
+@njit(cache=True)
+def _cell(E, cls, obs, info, ln, sound, match, hear, t0, t1, length, gain, grid_m, quiet, best_s):
+    """Best start time of one cell. E: entries (arrival, distance, speed) sorted by arrival."""
+    n, m = len(E), len(obs)
+    pmax, mid, width = hear
+    # running total of the cost of silence
+    miss = np.empty(n + 1)
+    miss[0] = 0.0
+    lp = np.empty(n)
+    for i in range(n):
+        p = p_hear(E[i, 1], cls[i], gain, pmax, mid, width)
+        lp[i] = np.log(p) - quiet * np.log(1 - p)
+        miss[i + 1] = miss[i] + quiet * np.log(1 - p)
+    # every start time at which some pass would line up with some plane
+    cap = 256
+    S, G, J = np.empty(cap), np.empty(cap), np.empty(cap, np.int64)
+    q = 0
+    lo = 0
+    for j in range(m):
+        for i in range(n):
+            s = E[i, 0] - obs[j, 0]
+            if s < t0 or s > t1:
+                continue
+            soft = 1 + (0.35 * grid_m / E[i, 1]) ** 2 * info[j, 1, 1]
+            g = _fit(E[i], j, s, obs, info, ln, sound, match, cls[i], soft) + lp[i]
+            if g < 0.3:
+                continue
+            if q == cap:
+                cap *= 2
+                S, G, J = np.append(S, np.empty(q)), np.append(G, np.empty(q)), np.append(J, np.empty(q, np.int64))
+            S[q], G[q], J[q] = s, g, j
+            q += 1
+    if q == 0:
+        return -np.inf
+    o = np.argsort(S[:q])
+    top = -np.inf
+    tol = 2.0 + 0.35 * grid_m * (1 / 90.0 + 1 / C)
+    each = np.zeros(m)
+    lo = 0
+    for a in range(q):
+        s = S[o[a]]
+        while S[o[lo]] < s - 3 * tol:
+            lo += 1
+        each[:] = 0
+        b = lo
+        while b < q and S[o[b]] <= s + 3 * tol:
+            r = o[b]
+            g = G[r] - 0.5 * ((S[r] - s) / tol) ** 2
+            if g > each[J[r]]:
+                each[J[r]] = g
+            b += 1
+        tot = each.sum()
+        if tot <= top:
+            continue
+        i0, i1 = np.searchsorted(E[:, 0], s + 5), np.searchsorted(E[:, 0], s + length - 5)
+        tot += miss[max(i1, i0)] - miss[i0]
+        if tot > top:
+            top = tot
+            best_s[0] = s
+    return top
+
+
+@njit(cache=True, parallel=True)
+def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, sound, match, hear, prior,
+          t0, t1, length, gain, grid_m, quiet, keep, zargs, reach):  # fmt: skip
+    """Best score and start time per cell, for each set of pass times. Keeps the `keep` best cells per tile and set."""
+    n_sets = len(sets)
+    out = np.full((len(tiles), n_sets, keep, 4), -np.inf)
+    for q in prange(len(tiles)):
+        la0, lo0 = tiles[q]
+        ground = np.empty((ny, nx))
+        for r in range(ny):
+            for c in range(nx):
+                ground[r, c] = elevation(np.degrees(la0 + (r + 0.5) * dla), np.degrees(lo0 + (c + 0.5) * dlo), *zargs)
+        none = np.empty((0, 5))
+        L = legs[first[q] : first[q + 1]]
+        total = 0
+        for i in L:
+            total += _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach[cls[i]], True, none, zargs, ground)
+        if total == 0:
+            continue
+        E = np.empty((total, 5))
+        a = 0
+        for i in L:
+            a += _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach[cls[i]], False, E[a:], zargs, ground)
+        E = E[np.argsort(E[:, 0] * 1e7 + (E[:, 1] - t0 + 1e5))]
+        best_s = np.zeros(1)
+        a = 0
+        while a < total:
+            b = a
+            while b < total and E[b, 0] == E[a, 0]:
+                b += 1
+            cell = int(E[a, 0])
+            p = prior[q, cell]
+            if p > -1e300:
+                k = np.empty(b - a, np.int64)
+                for i in range(a, b):
+                    k[i - a] = cls[int(E[i, 4])]
+                for u in range(n_sets):
+                    s = _cell(
+                        E[a:b, 1:4], k, sets[u], info, ln, sound, match, hear, t0, t1, length, gain, grid_m, quiet,
+                        best_s,
+                    )  # fmt: skip
+                    s += p
+                    if s > out[q, u, keep - 1, 0]:
+                        w = keep - 1
+                        while w > 0 and out[q, u, w - 1, 0] < s:
+                            out[q, u, w] = out[q, u, w - 1]
+                            w -= 1
+                        out[q, u, w, 0], out[q, u, w, 1] = s, best_s[0]
+                        out[q, u, w, 2] = la0 + (cell // nx + 0.5) * dla
+                        out[q, u, w, 3] = lo0 + (cell % nx + 0.5) * dlo
+            a = b
+    return out
+
+
+@njit(cache=True)
+def _around(lat, lon, start, length, L, nd, track, cls, reach, zargs):
+    """All passes a listener here would get during the recording: arrival, distance, speed, node."""
+    h0 = elevation(np.degrees(lat), np.degrees(lon), *zargs)
+    out = np.empty((64, 4))
+    n = 0
+    cl = np.cos(lat) * EARTH_R
+    for i in L:
+        far = reach[cls[i]]
+        if abs(nd[1][i] - lat) * EARTH_R > far or abs(nd[2][i] - lon) * cl > far:
+            continue
+        if nd[0][i] < start - 60 or nd[0][i] > start + length + 30:
+            continue
+        c, ta, d, v = closest(i, lat, lon, h0, nd, track, 1)
+        if c < 0 or d > far or ta < start - 15 or ta > start + length + 15:
+            continue
+        if n and out[n - 1, 3] == i - 1 and abs(out[n - 1, 0] - ta) < 1.5:  # same pass seen from both stretches
+            continue
+        if n == len(out):
+            out = np.concatenate((out, np.empty((n, 4))))
+        out[n, 0], out[n, 1], out[n, 2], out[n, 3] = ta, d, v, i
+        n += 1
+    return out[:n]
+
+
+@njit(cache=True)
+def judge(lat, lon, start, L, nd, track, cls, obs, info, ln, sound, match, hear, length, gain, quiet, reach, zargs):
+    """Full score at one place and start time: ln score, ln cost of silence, node matched to each pass (-1: none)."""
+    A = _around(lat, lon, start, length, L, nd, track, cls, reach, zargs)
+    pmax, mid, width = hear
+    m, n = len(obs), len(A)
+    who = np.full(m, -1)
+    used = np.zeros(n, np.bool_)
+    G = np.full((m, n), -1.0)
+    silent = 0.0
+    for i in range(n):
+        k = cls[int(A[i, 3])]
+        p = p_hear(A[i, 1], k, gain, pmax, mid, width)
+        inside = start + 5 < A[i, 0] < start + length - 5
+        cost = quiet * np.log(1 - p) if inside else 0.0
+        silent += cost
+        for j in range(m):
+            G[j, i] = _fit(A[i], j, start, obs, info, ln, sound, match, k, 1.0) + np.log(p) - cost
+    total = 0.0
+    while True:  # give each plane to one pass, strongest match first
+        b, bj, bi = 0.0, -1, -1
+        for j in range(m):
+            if who[j] >= 0:
+                continue
+            for i in range(n):
+                if not used[i] and G[j, i] > b:
+                    b, bj, bi = G[j, i], j, i
+        if bj < 0:
+            break
+        total += b
+        who[bj] = int(A[bi, 3])
+        used[bi] = True
+    return total + silent, silent, who
+
+
+@njit(cache=True)
+def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
+    """Move the place and start time to where the matched planes fit best. Returns them and their covariance."""
+    m = len(obs)
+    p = np.array([0.0, 0.0, 0.0])
+    H = np.zeros((3, 3))
+    cl = np.cos(lat) * EARTH_R
+    step = np.array([60.0, 60.0, 1.0])
+    for _ in range(6):
+        H[:] = 0
+        for a in range(2):
+            H[a, a] = 1 / room**2
+        H[2, 2] = 1e-6
+        g = -H @ p
+        for j in range(m):
+            if who[j] < 0:
+                continue
+            f = np.empty((3, 3))
+            r = np.empty(3)
+            ok = True
+            for a in range(-1, 2):
+                q = p.copy()
+                if a >= 0:
+                    q[a] += step[a]
+                la, lo = lat + q[1] / EARTH_R, lon + q[0] / cl
+                h0 = elevation(np.degrees(la), np.degrees(lo), *zargs)
+                i, ta, d, v = closest(who[j], la, lo, h0, nd, track, 40)
+                if i < 0:
+                    ok = False
+                    break
+                y = np.array([ta - start - q[2], np.log(d / v), np.log(v)])
+                if a < 0:
+                    r[:] = obs[j] - y
+                    base = y
+                else:
+                    f[:, a] = (y - base) / step[a]
+            if not ok:
+                continue
+            H += f.T @ info[j] @ f
+            g += f.T @ info[j] @ r
+        dp = np.linalg.solve(H, g)
+        big = max(np.hypot(dp[0], dp[1]) / 600.0, abs(dp[2]) / 8.0, 1.0)
+        p += dp / big
+        if big == 1.0 and np.hypot(dp[0], dp[1]) < 10:
+            break
+    return lat + p[1] / EARTH_R, lon + p[0] / cl, start + p[2], np.linalg.inv(H)
+
+
+@njit(cache=True, parallel=True)
+def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, length, gain, quiet, reach, zargs, grid_m):  # fmt: skip # noqa: E501
+    """Polish starting points (start, lat, lon). Rows out: ln score, silence, lat, lon, start, cov (6), then nodes."""
+    m = len(obs)
+    out = np.full((len(rows), 11 + m), -np.inf)
+    for q in prange(len(rows)):
+        s, lat, lon = rows[q]
+        L = legs[near[q, 0] : near[q, 1]]
+        args = (L, nd, track, cls, obs, info, ln, sound, match, hear, length, gain, quiet, reach, zargs)
+        best = -np.inf
+        for _ in range(3):
+            total, silent, who = judge(lat, lon, s, *args)
+            if who.max() < 0:
+                break
+            # one plane alone leaves the place free along its track: hold each start to its own cell
+            room = 3000.0 if (who >= 0).sum() > 1 else 0.4 * grid_m
+            la, lo, st, cov = _solve_place(lat, lon, s, who, nd, track, obs, info, zargs, room)
+            t2, q2, w2 = judge(la, lo, st, *args)
+            if t2 < total:
+                la, lo, st, t2, q2, w2 = lat, lon, s, total, silent, who
+            if t2 <= best + 0.05:
+                break
+            best = t2
+            out[q, 0], out[q, 1], out[q, 2], out[q, 3], out[q, 4] = t2, q2, la, lo, st
+            out[q, 5:11] = np.array([cov[0, 0], cov[0, 1], cov[1, 1], cov[0, 2], cov[1, 2], cov[2, 2]])
+            out[q, 11:] = w2
+            lat, lon, s = la, lo, st
+    return out
+
+
+@njit(cache=True)
+def _assign(tiles, size, legs, nd, cls, reach, margin_lat):
+    """For each tile, the stretches that can reach into it, as (first, legs)."""
+    n = len(tiles)
+    row = np.floor((nd[1][legs] - margin_lat) / size).astype(np.int64)
+    lookup = {}
+    for q in range(n):
+        lookup[(int(round((tiles[q, 0] - margin_lat) / size)), int(round((tiles[q, 1] + 4.0) / size)))] = q
+    count = np.zeros(n + 1, np.int64)
+    for turn in range(2):
+        if turn:
+            first = np.cumsum(count)
+            fill = first[:-1].copy()
+            out = np.empty(first[-1], np.int64)
+        for u in range(len(legs)):
+            i = legs[u]
+            far = (reach[cls[i]] + 300.0) / EARTH_R
+            wide = far / np.cos(nd[1][i])
+            for a in range(int(np.floor((nd[1][i] - far - margin_lat) / size)), row[u] + 3):
+                if a * size + margin_lat > nd[1][i] + far:
+                    break
+                for b in range(
+                    int(np.floor((nd[2][i] - wide + 4.0) / size)), int(np.floor((nd[2][i] + wide + 4.0) / size)) + 1
+                ):
+                    if (a, b) in lookup:
+                        q = lookup[(a, b)]
+                        if turn:
+                            out[fill[q]] = i
+                            fill[q] += 1
+                        else:
+                            count[q + 1] += 1
+    return first, out
+
+
+class Sky:
+    """Flight tracks and terrain. `find` answers one recording."""
+
+    def __init__(self, nodes, terrain):
+        self.nodes, self.terrain = nodes, terrain
+        self.cls = np.array([KINDS[c] for c in nodes.kind], np.int64)[nodes.track]
+        self.floor = terrain(np.degrees(nodes.lat), np.degrees(nodes.lon))
+        self.hear = (PMAX.copy(), MID.copy(), WIDTH.copy())
+
+    def _tiles(self, where, size):
+        """Corners of the tiles that hold any allowed place."""
+        if where.radius:
+            d = 1.05 * where.radius / EARTH_R
+            la = np.arange(np.floor((where.lat - d) / size), np.ceil((where.lat + d) / size))
+            w = d / np.cos(where.lat)
+            lo = np.arange(np.floor((where.lon - w + 4) / size), np.ceil((where.lon + w + 4) / size))
+        else:
+            la = np.arange(np.floor(np.radians(24) / size), np.ceil(np.radians(50) / size))
+            lo = np.arange(np.floor((np.radians(-125) + 4) / size), np.ceil((np.radians(-66) + 4) / size))
+        a, b = np.meshgrid(la * size, lo * size - 4, indexing="ij")
+        return np.c_[a.ravel(), b.ravel()]
+
+    def find(self, passes, length, when, where, shuffles=0, seed=0, grid_m=None, gain=1.0, quiet=QUIET, keep=6,
+             polish=1500, progress=None, stop=None):  # fmt: skip
+        """Score every place `where` allows, for start times `when` allows.
+
+        shuffles: also score this many copies of the recording with the passes moved to random times.
+        progress(share done) is called now and then; stop() returning True ends the search with None.
+        """
+        n = self.nodes
+        if grid_m is None:
+            grid_m = 400.0 if where.area < 2e10 else 1000.0
+        obs, info, ln, sound = arrays(passes, length)
+        t0, t1 = when.centre - when.half, when.centre + when.half
+        rng = np.random.default_rng(seed)
+        sets = [obs]
+        for _ in range(shuffles):
+            o = obs.copy()
+            o[:, 0] = scatter(obs[:, 0], length, rng)
+            sets.append(o)
+        sets = np.array(sets)
+        use = (n.t > t0 - 60) & (n.t < t1 + length + 60)
+        a, b = (np.flatnonzero(use)[[0, -1]] + [0, 1]) if use.any() else (0, 0)
+        legs = a + _legs(
+            n.t[a:b], n.lat[a:b], n.lon[a:b], n.z[a:b], n.track[a:b], self.cls[a:b], REACH, self.floor[a:b]
+        )
+        legs = legs[use[legs]]
+        nd = (n.t, n.lat, n.lon, n.z)
+        cells = 32
+        dla = grid_m / EARTH_R
+        size = cells * dla
+        tiles = self._tiles(where, size)
+        # square tiles in degrees, so cells get narrower to the north; keep them near grid_m by using fewer
+        r = (np.arange(cells) + 0.5) * dla
+        lat = tiles[:, 0, None, None] + r[None, :, None]
+        nx = max(int(round(cells * np.cos(np.median(tiles[:, 0])))), 4)
+        dlo = size / nx
+        lon = tiles[:, 1, None, None] + ((np.arange(nx) + 0.5) * dlo)[None, None, :]
+        lat, lon = np.broadcast_to(lat, (len(tiles), cells, nx)), np.broadcast_to(lon, (len(tiles), cells, nx))
+        prior = where.ln(lat, lon).reshape(len(tiles), -1)
+        on = np.isfinite(prior).any(1)
+        tiles, prior = tiles[on], prior[on]
+        base = float(np.floor(tiles[:, 0].min() / size) * size) if len(tiles) else 0.0
+        first, legs = _assign(tiles, size, legs, nd, self.cls, REACH, base)
+        shared = (info, ln, sound, MATCH, self.hear)
+        top = []
+        step = max(len(tiles) // 40, 16)
+        for q in range(0, len(tiles), step):
+            if stop and stop():
+                return None
+            top.append(
+                sweep(tiles[q : q + step], first[q : q + step + 1], legs, dla, dlo, cells, nx, nd, n.track, self.cls,
+                      sets, *shared, prior[q : q + step], t0, t1, length, gain, grid_m, quiet, keep,
+                      self.terrain.args, REACH)
+            )  # fmt: skip
+            if progress:
+                progress(0.9 * min(1, (q + step) / len(tiles)))
+        top = np.concatenate(top)
+        out = []
+        for u in range(len(sets)):
+            t = top[:, u].reshape(-1, 4)
+            tile = np.repeat(np.arange(len(tiles)), keep)
+            o = np.argsort(-t[:, 0])[: polish if u == 0 else max(polish // 5, 50)]
+            o = o[np.isfinite(t[o, 0])]
+            near = np.c_[first[tile[o]], first[tile[o] + 1]]
+            rows = refine(t[o, 1:4], near, legs, nd, n.track, self.cls, sets[u], *shared, length, gain, quiet, REACH,
+                          self.terrain.args, grid_m)  # fmt: skip
+            out.append(self._sum_up(rows, when, where))
+        found = Found(out[0][0], out[0][1], [x[1] for x in out[1:]], out[0][2])
+        if progress:
+            progress(1.0)
+        return found
+
+    def _sum_up(self, rows, when, where):
+        """Hypotheses to spots with probabilities."""
+        rows = rows[np.isfinite(rows[:, 0])]
+        if not len(rows):
+            return [], 0.0, 1.0
+        la, lo, st, c = rows[:, 2], rows[:, 3], rows[:, 4], rows[:, 5:11]
+        cov = np.empty((len(rows), 3, 3))
+        for a, b, q in ((0, 0, 0), (0, 1, 1), (1, 1, 2), (0, 2, 3), (1, 2, 4), (2, 2, 5)):
+            cov[:, a, b] = cov[:, b, a] = c[:, q]
+        edge = np.clip(st, when.centre - when.half, when.centre + when.half)
+        v = rows[:, 0] + where.ln(la, lo) + when.ln(edge) - 0.5 * ((st - edge) / 2) ** 2
+        v += 1.5 * np.log(2 * np.pi) + 0.5 * np.linalg.slogdet(cov)[1]
+        ok = np.isfinite(v)
+        rows, v, cov = rows[ok], v[ok], cov[ok]
+        who = rows[:, 11:].astype(np.int64)
+        tr = np.where(who >= 0, self.nodes.track[who], -1)
+        o = np.argsort(-v)
+        one = (tr >= 0).sum(1) == 1
+        far = np.where(one, 100.0, 300.0)
+        key = np.c_[tr, np.round(rows[:, 2] * EARTH_R / far), np.round(rows[:, 3] * EARTH_R * 0.8 / far)]
+        o = np.sort(np.unique(key[o].astype(np.int64), axis=0, return_index=True)[1])
+        o = np.argsort(-v)[o]
+        if not len(o):
+            return [], 0.0, 1.0
+        top = max(v[o[0]], 0.0)
+        w = np.exp(v[o] - top)
+        total = w.sum() + np.exp(-top)
+        spots = [
+            Spot(rows[i, 2], rows[i, 3], rows[i, 4], rows[i, 0], w[q] / total, cov[i], tr[i].tolist(), rows[i, 1])
+            for q, i in enumerate(o[:300])
+        ]
+        return spots, float(top + np.log(total)), float(np.exp(-top) / total)
+
+
+def scatter(tca, length, rng):
+    """The same number of passes at random times in the recording, no two closer than the closest two heard."""
+    n = len(tca)
+    gap = min(np.diff(np.sort(tca)).min() if n > 1 else 0.0, 0.5 * length / n)
+    lo, hi = min(tca.min(), 0.0), max(tca.max(), length)
+    free = np.sort(rng.uniform(0, hi - lo - gap * (n - 1), n)) + gap * np.arange(n) + lo
+    return rng.permutation(free)
+
+
+def from_event(e, sounds="propeller"):
+    """A fitted straight pass (tca, speed, distance) as a Pass."""
+    from .locate import straight_pass_error
+
+    m = np.array([[1, 0, 0], [0, -1 / e.v, 1], [0, 1 / e.v, 0]])
+    c = m @ straight_pass_error(e) @ m.T
+    return Pass(e.tca, c[0, 0] ** 0.5, float(np.log(e.d / e.v)), c[1, 1] ** 0.5, sounds, float(np.log(e.v)), c)

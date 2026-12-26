@@ -38,7 +38,8 @@ def sky(n=60, seed=0, minutes=60, size=30e3):
     c = {k: np.concatenate(v) for k, v in cols.items()}
     f4 = {k: c[k].astype(np.float32) for k in ("z", "vx", "vy", "vz")}
     return Nodes(c["t"], c["lat"], c["lon"], f4["z"], f4["vx"], f4["vy"], f4["vz"], np.ones(len(c["t"]), bool),
-                 c["track"].astype(np.int32), np.arange(n).astype(str), np.array(["C172"] * n), 0.0)  # fmt: skip
+                 c["track"].astype(np.int32), np.arange(n).astype(str), np.array(["C172"] * n), 0.0,
+                 np.array(["P"] * n))  # fmt: skip
 
 
 def listen(nodes, lat, lon, k, rng):
