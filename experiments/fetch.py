@@ -20,7 +20,7 @@ import numpy as np
 
 TYPES = "https://raw.githubusercontent.com/wiedehopf/tar1090-db/master/db/icao_aircraft_types2.js"
 STATES = "https://raw.githubusercontent.com/PublicaMundi/MappingAPI/master/data/geojson/us-states.json"
-DAY = "https://github.com/adsblol/globe_history_{y}/releases/download/{t}/{t}.tar.{s}"
+DAY = "https://github.com/adsblol/globe_history_{y}/releases/download/{t}/{t}.{s}"
 DEM = "https://copernicus-dem-90m.s3.amazonaws.com/{n}/{n}.tif"
 
 
@@ -78,20 +78,25 @@ def day(d: str, data: Path, classes: str):
     cmd = [sys.executable, "-m", "flyover.ingest", "--types", str(data / "aux/types.json"),
            "--terrain", str(data / "aux/dem_conus.npz"), "--out", str(out), "--classes", classes]  # fmt: skip
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    for s in ("aa", "ab", "ac", "ad"):
+    found = False
+    for s in ("tar.aa", "tar.ab", "tar.ac", "tar.ad", "tar"):
+        if s == "tar" and found:  # only days under 2 GB are a single file
+            break
         try:
             r = open_url(DAY.format(y=d[:4], t=tag, s=s))
         except urllib.error.HTTPError as e:
-            if e.code == 404 and s != "aa":
-                break
-            raise
+            if e.code != 404 or s == "tar":
+                p.kill()
+                raise
+            continue
+        found = True
         left = int(r.headers["Content-Length"])
         while chunk := r.read(1 << 20):
             p.stdin.write(chunk)
             left -= len(chunk)
         if left:  # a dropped connection looks like a normal end of file
             p.kill()
-            raise SystemExit(f"download of {tag}.tar.{s} stopped {left} bytes early")
+            raise SystemExit(f"download of {tag}.{s} stopped {left} bytes early")
     p.stdin.close()
     if p.wait():
         raise SystemExit(f"could not read {d}")

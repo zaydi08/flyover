@@ -24,9 +24,10 @@ from pathlib import Path
 import numpy as np
 
 READY = "https://github.com/zaydi08/flyover/releases/download/flight-days/{day}.parquet"
-ARCHIVE = "https://github.com/adsblol/globe_history_{y}/releases/download/{tag}/{tag}.tar.{part}"
+ARCHIVE = "https://github.com/adsblol/globe_history_{y}/releases/download/{tag}/{tag}.{part}"
 TYPES = "https://raw.githubusercontent.com/wiedehopf/tar1090-db/master/db/icao_aircraft_types2.js"
-PARTS = ("aa", "ab", "ac", "ad", "ae")
+WHOLE = "tar"  # days under 2 GB are one file, larger ones are split
+PARTS = ("tar.aa", "tar.ab", "tar.ac", "tar.ad", "tar.ae")
 MAX_DAYS = 3
 HEARD = ("P", "U")  # propeller planes and unknown types, the ones the search uses
 
@@ -84,7 +85,7 @@ def _open(url, start=0, end="", timeout=30):
 
 def _urls(day):
     tag = f"v{day:%Y.%m.%d}-planes-readsb-prod-0"
-    return [READY.format(day=day), *(ARCHIVE.format(y=day.year, tag=tag, part=p) for p in PARTS)]
+    return [READY.format(day=day), *(ARCHIVE.format(y=day.year, tag=tag, part=p) for p in (WHOLE, *PARTS))]
 
 
 def _size(url):
@@ -100,13 +101,16 @@ def _size(url):
 
 
 def source(day: date) -> dict[str, int]:
-    """What to download for a day, address to size: the ready-made file, else the parts of the archive, else nothing."""
+    """What to download for a day, address to size: the ready-made file, else the archive, whole or in parts, else nothing."""
     if day not in _sizes:
         urls = _urls(day)
         with ThreadPoolExecutor(len(urls)) as pool:
-            ready, *parts = pool.map(_size, urls)
+            ready, whole, *parts = pool.map(_size, urls)
         parts = parts[: parts.index(0)] if 0 in parts else parts
-        found = {urls[0]: ready} if ready else dict(zip(urls[1:], parts, strict=False))
+        if ready:
+            found = {urls[0]: ready}
+        else:
+            found = {urls[1]: whole} if whole else dict(zip(urls[2:], parts, strict=False))
         if not found:
             return {}  # not remembered, because it may be published later
         _sizes[day] = found
