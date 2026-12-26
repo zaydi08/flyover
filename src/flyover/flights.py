@@ -101,7 +101,7 @@ def _size(url):
 
 
 def source(day: date) -> dict[str, int]:
-    """What to download for a day, address to size: the ready-made file, else the archive, whole or in parts, else nothing."""
+    """What to download for a day, address to size: the ready-made file, else the archive, else nothing."""
     if day not in _sizes:
         urls = _urls(day)
         with ThreadPoolExecutor(len(urls)) as pool:
