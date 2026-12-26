@@ -335,3 +335,40 @@ def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     assert page.locator("#finds li").count() == 1 and rows(page).count() == 1
     page.locator("#finds li button").last.click()
     assert page.locator("#finds li").count() == 0 and rows(page).count() == 1
+
+
+def test_a_box_that_cannot_be_used_keeps_the_search_off(page, tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    path = tmp_path / "quiet.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(2 * 8000 * 60))
+    answers = {"trace": {"ok": False, "points": [], "error": "Can't be used: too faint.", "warnings": []}}
+    page.route("**/api/trace", lambda r: r.fulfill(json={"ok": True, **answers}))
+    page.check("#permission")
+    page.evaluate("path => window.flyoverDrop(path)", str(path))
+    page.fill("#date", "2026-12-23")
+    page.fill("#time", "15:00")
+    page.fill("#place", "Phoenix, AZ")
+    page.locator("#place-list li").first.click()
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.click("#to-flyovers")
+    drag(page, (200, 60), (500, 120))
+    page.wait_for_selector("#boxes .bad")
+    assert page.locator("#locate").is_disabled()
+    why = page.locator("#locate-why").inner_text()
+    assert "None of these boxes can be used" in why and "GB" not in why
+
+    answers["trace"] = {"ok": True, "points": [[5, 100, 1], [55, 90, 1]], "warnings": []}
+    page.locator("#boxes button").click()
+    drag(page, (200, 60), (500, 120))
+    page.wait_for_selector("#boxes td:has-text('Curve found')")
+    assert "None of these" not in page.locator("#locate-why").inner_text()
+    page.click("#add-cut")
+    r = page.locator("#gram").bounding_box()
+    page.mouse.click(r["x"] + 400, r["y"] + 100)
+    page.wait_for_selector("#boxes .bad")  # a cut inside the box
+    assert "None of these" in page.locator("#locate-why").inner_text()
+    page.select_option("#unedited", "yes")
+    assert page.locator("#boxes .bad").count() == 0

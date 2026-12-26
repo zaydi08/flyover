@@ -43,6 +43,8 @@
   2026-12-26) never found the right place; one answer was 97% sure of a spot 1,376 km away, and wrong dates looked
   about as convincing as the right one. Until the search reports a passed comparison (`chance.passed`), real files get "Not
   enough evidence", a warning, and possible places without percentages. The bundled simulated samples are unaffected.
+- **A box is judged when it is drawn**, by the same fit the search uses. A traced line that can't be measured is refused in the
+  table with the reason, and the search button, with its download, stays off while no box is usable.
 - **Cuts.** Flyovers on two sides of a cut are not combined. The side with more flyovers is used, and the app says so.
 - **Suggested planes are never searched unasked.** On real street recordings only 10 of 17 "likely" finds were right.
 - **ffmpeg is built from source** by `packaging/build_ffmpeg.sh` and shipped inside the app, so nobody has to install

@@ -3,7 +3,6 @@
 import numpy as np
 import pytest
 
-from flyover import search
 from flyover.locate import Locator
 from flyover.places import PlaceHint, States, TimeHint, distance
 from flyover.sim import SETTINGS, find_passes, observe
@@ -139,15 +138,33 @@ def test_hints_are_probabilities():
     assert v.sum() * 200**2 == pytest.approx(1, abs=0.01)
 
 
-def test_neighbour_lookup_finds_everything_in_reach():
-    n = sky(200, seed=5)
-    nd = (n.t, n.lat, n.lon, n.z, n.vx, n.vy, n.vz)
-    index = search.build_index(np.arange(len(n)), n.t, n.lat, n.lon)
-    buf = np.empty(4096, np.int64)
-    m = search.neighbours(1000.0, 1030.0, LAT0, LON0, 9000.0, index, nd, buf)
-    want = np.flatnonzero(
-        (n.t >= 1000) & (n.t <= 1030) & (np.abs(n.lat - LAT0) * EARTH_R <= 9000)
-        & (np.abs(n.lon - LON0) * EARTH_R * np.cos(LAT0) <= 9000)
-    )  # fmt: skip
-    assert sorted(buf[:m]) == list(want)
-    assert len(want)
+def test_search_does_not_depend_on_where_its_time_slabs_fall():
+    nodes, lat, lon, start, events, tracks = next(cases(3, 1))
+    best = []
+    for shift, threads in ((0, 1), (0, 3), (137, 2), (411, 1)):
+        loc = Locator(nodes, FLAT).candidates(events, start - 1800 + shift, start + 1800 + shift, threads=threads)
+        a = loc.ask(TimeHint(start, 1200), PlaceHint(WORLD, lat, lon, 50e3))
+        best.append((len(loc.hyp), a.lat[0], a.lon[0]))
+        assert list(nodes.track[a.node[0]]) == tracks
+        assert distance(a.lat[0], a.lon[0], best[0][1], best[0][2]) < 5
+    assert best[0][0] == best[1][0]
+
+
+def test_place_hint_before_the_search_changes_nothing_but_the_work():
+    nodes, lat, lon, start, events, tracks = next(cases(2, 1))
+    when, where = TimeHint(start, 1800), PlaceHint(WORLD, lat + 0.0005, lon, 8e3)
+    full = Locator(nodes, FLAT).candidates(events, start - 1800, start + 1800)
+    small = Locator(nodes, FLAT).candidates(events, start - 1800, start + 1800, where)
+    a, b = full.ask(when, where), small.ask(when, where)
+    assert small.counts[0] < full.counts[0]
+    assert distance(a.lat[0], a.lon[0], b.lat[0], b.lon[0]) < 5
+    assert b.area90 == pytest.approx(a.area90, rel=0.05)
+
+
+def test_place_hint_margin():
+    grid = np.full((26 * States.N, 59 * States.N), -1, np.int16)
+    grid[400:480, 800:900] = 0
+    hint = PlaceHint(States(grid, ["Box"]), state=0)
+    south, west = np.radians(24 + 400 / States.N), np.radians(-125 + 850 / States.N)
+    metres = np.array([-1000.0, 3000.0, 9000.0, 40000.0])  # south of the southern edge
+    assert list(hint.near(south - metres / EARTH_R, np.full(4, west), 9500.0)) == [True, True, True, False]

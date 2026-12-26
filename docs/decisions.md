@@ -2,6 +2,7 @@
 
 ## Product
 
+- **Other projects' source may be read, not copied.** Zayd's call on 2026-12-26. Findings: [prior-work.md](prior-work.md).
 - **Clickable Mac app, not a web app.** Zayd's call on 2026-12-26: Mac first, Windows later, as light as
   possible, nothing paid. This replaces Docker Compose, FastAPI and Postgres from the original plan. A local
   app needs no server, so jobs run in a background process and state lives in local files.
@@ -67,3 +68,48 @@
 
 The first July runs used up to 8 GB in one search and ran out of memory. The search now stores single-precision
 tiles and applies hints in chunks. The 17 recordings finished before the change gave the same ranks and areas after it.
+
+## Fast search for two or more flyovers
+
+`patches.py` replaced the pair search that M0 ran. Unless marked, numbers here are from simulated recordings on
+real tracks from 23 and 24 December 2026, not from the test days.
+
+- **Compare the plane with the curve, not with a straight pass.** At each track node the arrival time and pitch
+  follow from the published position and velocity, so the measured curve can be looked up directly. A turning plane
+  is matched as it flew. The straight-pass fit gave those passes such wide error bars that almost every aircraft fitted.
+- **Listener patches.** One node and one flyover pin the listener to a small patch of (start time, place), stored
+  with how fast the fit worsens in each direction. Two flyovers agree only where patches meet, which is a table
+  lookup. Two patches give more equations than unknowns, so most false pairs fail before any curve is drawn.
+- **Time slabs.** Start times are searched ten minutes at a time, on all cores. Memory depends on one slab, not on the
+  window.
+- **Hints first.** `candidates(..., where)` can skip aircraft too far from the place hint before searching. The app
+  already cuts flights to the hints.
+- **Time and memory**, one question asked the way the app asks it, 4 cores, two or three flyovers, code already compiled:
+
+  | Question | Old | New |
+  |---|---|---|
+  | 50 km, +-2 h (2 recordings) | 10.6, 10.6 s | 2.4, 2.2 s |
+  | Whole US, +-2 h (same 2) | 94, 68 s; 2.1, 1.9 GB | 20, 14 s; 1.7, 1.6 GB |
+  | Whole US, +-6 h (1 of them) | 119 s; 3.4 GB | 26 s; 3.0 GB |
+
+  The memory left is mostly the loaded flights. The first search after installing also compiles the code: 28 s against
+  18 s before.
+- **The old search dropped candidates silently** at 4 million rows. That happened in 3 of 80 December recordings
+  over the US at +-6 h. The new one has no such limit.
+- **Not a proof.** The limits in `patches.search` can lose the truth. In 80 recordings, at +-6 h over the whole US, the
+  true spot came first in 77 with the new search and 73 with the old one; one recording the old search solved was lost.
+- **Check on the July test days**, run after the method was fixed: 40 recordings per flyover count, except that 3 of
+  the three-flyover ones were unfinished in both, so 117 in all. True spot first, old search against new:
+
+  | Flyovers | Hints | Old | New |
+  |---|---|---|---|
+  | 2 | Whole US, +-6 h | 32 of 40 | 35 of 40 |
+  | 2 | Whole US, +-30 min | 36 of 40 | 35 of 40 |
+  | 2 | 50 km | 38 or 39 of 40 | 37 of 40 |
+  | 3 | Every hint | 35 to 37 of 37 | 37 of 37 |
+
+  The 90% region held the truth equally often. The published M0 table is still the old search's: seeds 40 to 99 and the
+  runs with missing planes were not repeated.
+- **Rejected:** ranking spots by population, which would hide rural users; and stopping early on the approximate
+  score, which often ranks the true spot far down.
+- **Ideas left to test:** matching mains hum to grid-frequency records to fix the clock, and pitch limits by aircraft type.

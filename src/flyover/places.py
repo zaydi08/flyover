@@ -90,3 +90,19 @@ class PlaceHint:
         s = self.states(lat, lon)
         ok = s >= 0 if self.state is None else s == self.state
         return np.where(ok, -np.log(self.area), -np.inf)
+
+    def near(self, lat, lon, margin):
+        """Mask of points within `margin` metres of anywhere the hint allows, or a little further."""
+        if self.radius:
+            return distance(lat, lon, self.lat, self.lon) <= self.radius + margin
+        inside = self.states.grid >= 0 if self.state is None else self.states.grid == self.state
+        n = self.states.N
+        dy = int(np.ceil(margin / 111e3 * n)) + 1
+        dx = int(np.ceil(margin / 111e3 * n / np.cos(np.radians(50)))) + 1
+        inside = np.pad(inside, ((dy, dy), (dx, dx)))
+        for axis, reach in ((0, dy), (1, dx)):  # widen the outline by `reach` cells each way
+            inside = np.any([np.roll(inside, d, axis) for d in range(-reach, reach + 1)], axis=0)
+        inside = inside[dy:-dy, dx:-dx]
+        i = np.clip(((np.degrees(lat) - 24) * n).astype(int), 0, inside.shape[0] - 1)
+        j = np.clip(((np.degrees(lon) + 125) * n).astype(int), 0, inside.shape[1] - 1)
+        return inside[i, j]
