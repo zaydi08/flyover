@@ -92,8 +92,9 @@ def main():
                     share = np.array([x.mass for x in got.spots])
                     row = dict(
                         recording=rec, heard=len(passes), minutes=minutes, place=place, shift=shift, said=v["passed"],
-                        km=round(float(km[0]), 2) if len(km) else None,  luck=round(v["luck"], 4), planes=v["planes"],
-                        radius=round(v["radius"] / 1000, 2), clock=round(float(got.spots[0].start - when.centre), 1) if len(km) else None, score=round(got.score, 2),
+                        km=round(float(km[0]), 2) if len(km) else None, luck=round(v["luck"], 4), planes=v["planes"],
+                        radius=round(v["radius"] / 1000, 2), score=round(got.score, 2),
+                        clock=round(float(got.spots[0].start - when.centre), 1) if len(km) else None,
                         shuffled=[round(x, 1) for x in sorted(got.shuffled)],
                         true_mass=round(float(share[km < 1].sum()), 3),
                         seconds=round(time.time() - t, 1),
