@@ -52,6 +52,8 @@
   same. State and country are flat. The truth is drawn from the same curves, so hints are honest.
 - 100 recordings per flyover count for windows up to ± 2 h. ± 6 h uses the first 40 of them, because each one
   searches about 20 million aircraft positions.
+- Three of the 100 three-flyover recordings (seeds 3, 13 and 25) are missing from the table: their searches ran out
+  of memory. If all three had failed, no verdict would change.
 - Simulated listeners and the locator share the same flight tracks, so M0 cannot show errors from bad or
   missing tracks except where a run says otherwise. It says whether the idea can work, not how well the
   app does on real audio.
