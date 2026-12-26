@@ -16,7 +16,7 @@ tested on a real recording.
 This project was inspired by a video from the YouTube channel colsto, which showed that faint aircraft
 sounds in a recording can reveal where it was made. The general approach (Doppler curves matched to ADS-B
 tracks, with several flyovers scored together) comes from that video. The code here is my own
-implementation, and colsto is not affiliated with this project. Video: [ADD LINK]
+implementation, and colsto is not affiliated with this project. Video: https://www.youtube.com/watch?v=UytYrhYLOKI
 
 ## What this project adds
 
