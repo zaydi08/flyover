@@ -39,6 +39,10 @@
   simulated sound files of 23 December flights (50 km, ± 2 h), one flyover passed 50% in 6 of 24, and one of those six was
   wrong, at 91%. With two or three flyovers, 10 of 12 that could be traced were located, all within 100 m. The 95% was chosen
   on these recordings, so it still needs a test on others.
+- **A real file is never "located" without a wrong-date check.** The first real tests (three public US recordings,
+  2026-12-26) never found the right place; one answer was 97% sure of a spot 1,376 km away, and wrong dates looked
+  about as convincing as the right one. Until the search reports a passed comparison (`chance.passed`), real files get "Not
+  enough evidence", a warning, and possible places without percentages. The bundled simulated samples are unaffected.
 - **Cuts.** Flyovers on two sides of a cut are not combined. The side with more flyovers is used, and the app says so.
 - **Suggested planes are never searched unasked.** On real street recordings only 10 of 17 "likely" finds were right.
 - **ffmpeg is built from source** by `packaging/build_ffmpeg.sh` and shipped inside the app, so nobody has to install

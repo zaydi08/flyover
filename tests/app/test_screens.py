@@ -299,6 +299,19 @@ def test_missing_data_and_weak_evidence_read_differently(page, verdict, heading)
     assert page.locator("#findings .tag").inner_text() == "Unproven"
 
 
+@pytest.mark.parametrize("chance", [None, {"score": 9, "wrong_date_scores": [8, 12], "passed": False}])
+def test_a_real_file_shows_no_percentages_until_wrong_dates_are_beaten(page, chance):
+    sample(page)
+    page.click("#to-flyovers")
+    spot = {"lat": 33.4, "lon": -112.1, "probability": 0.97, "near": {"km": 4, "label": "Phoenix, AZ"}}
+    result = {**ANSWER, "verdict": "located", "reason": None, "spots": [spot], "spread": 0.03, "chance": chance}
+    page.route("**/api/locate", lambda r: r.fulfill(json={"ok": True, "state": "done", "result": result}))
+    page.click("#locate")
+    page.wait_for_selector("#doubt")
+    assert page.locator("#findings h2").inner_text() == "Not enough evidence"
+    assert "%" not in page.locator("#findings").inner_text() and page.locator("#region-filter").is_hidden()
+
+
 def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")

@@ -116,7 +116,7 @@ def run_search(path):
 
     saved = json.loads(Path(path).read_text("utf-8"))
     began = time.time()
-    result = api.locate(saved["request"], saved["flyovers"], lambda *_: None)
+    result = api.locate(saved["request"], saved["flyovers"], lambda *_: None, simulated=True)
     seconds = round(time.time() - began, 1)
     print(json.dumps({"verdict": result["verdict"], "spots": result["spots"], "seconds": seconds}))
     sys.exit(0 if result["verdict"] == "located" else 1)

@@ -517,11 +517,14 @@ $('#cancel').addEventListener('click', () => call('cancel'));
 // ---------------------------------------------------------------- 4. result
 
 async function showResult(r) {
-  const located = r.verdict === 'located', nothing = r.verdict === 'no_flight_data', first = r.spots[0];
+  // On real recordings the percentages have been wrong, so they show only once wrong dates were clearly beaten.
+  const trusted = r.simulated || r.chance?.passed === true;
+  const located = trusted && r.verdict === 'located', nothing = r.verdict === 'no_flight_data', first = r.spots[0];
   const area = (level) => { const a = r.regions.find((x) => x.level === level)?.area_km2; return a == null ? 'Not reached' : a < 0.1 ? 'Under 0.1 km²' : `${rough(a)} km²`; };
   const beaten = r.chance?.wrong_date_scores?.filter((x) => x < r.chance.score).length, runs = r.chance?.wrong_date_scores?.length;
   $('#sum-result').textContent = located ? `Near ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence';
   pick('region', '1');
+  $('#region-filter').hidden = !trusted;
 
   const verdict = h('div', { className: 'verdict' },
     h('span', { className: 'tag' }, r.simulated ? 'Simulated' : 'Unproven'),
@@ -529,21 +532,25 @@ async function showResult(r) {
     h('p', {}, located
       ? `Spot 1 is ${percent(first.probability)} likely${r.spots.length > 1 ? `, and ${r.spots.length - 1} other spot${r.spots.length > 2 ? 's' : ''} also fit` : ''}.`
       : nothing ? `${r.reason} This says nothing about whether the sound could be matched.`
-        : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
+        : !trusted && r.spots.length ? 'The map shows where the sound could fit, not where it was recorded.'
+          : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
+  const doubt = !trusted && r.spots.length > 0 && h('div', { className: 'warn', id: 'doubt' }, h('b', {}, 'Do not trust these places'),
+    'On real recordings this search has been sure of places more than 1,000 km from the right one. ',
+    r.chance ? 'Flights from wrong dates fit this sound about as well.' : 'It cannot yet compare its answer with wrong dates, which would show a chance match.');
   const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
   const stats = h('dl', { className: 'stats' },
     h('div', {}, h('dt', {}, '50% region'), h('dd', {}, area(0.5))), h('div', {}, h('dt', {}, '90% region'), h('dd', {}, area(0.9))));
-  const sections = [verdict, ...warnings, !nothing && h('section', {}, stats,
+  const sections = [verdict, doubt, ...warnings, !nothing && trusted && h('section', {}, stats,
     r.spread >= 0.05 && h('p', {}, `There is a ${percent(r.spread)} chance it is somewhere else in the area entirely.`),
-    h('p', {}, r.simulated ? 'These figures come from a simulation and say nothing about accuracy on real recordings.' : 'This search has only been tested on simulated recordings. Treat the spot as a lead to check, not an answer.'))].filter(Boolean);
+    h('p', {}, r.simulated ? 'These figures come from a simulation and say nothing about accuracy on real recordings.' : 'Treat the spot as a lead to check, not an answer.'))].filter(Boolean);
 
   if (r.spots.length) {
     const most = Math.max(...r.spots.map((x) => x.probability));
-    sections.push(h('section', {}, h('h3', {}, 'Likely spots'), h('ol', { className: 'spots' }, r.spots.map((spot, i) => {
+    sections.push(h('section', {}, h('h3', {}, trusted ? 'Likely spots' : 'Places that could fit'), h('ol', { className: 'spots' }, r.spots.map((spot, i) => {
       const bar = h('span', { className: 'bar' });
       bar.style.width = `${(spot.probability / most) * 100}%`;
       return h('li', {}, h('button', { type: 'button', onclick: async () => (await map('result-map')).go(spot) },
-        h('b', {}, String(i + 1)), h('span', {}, `${spot.near.km} km from ${spot.near.label}`), h('span', {}, percent(spot.probability)), bar,
+        h('b', {}, String(i + 1)), h('span', {}, `${spot.near.km} km from ${spot.near.label}`), trusted && h('span', {}, percent(spot.probability)), trusted && bar,
         h('small', {}, `${spot.lat.toFixed(4)}, ${spot.lon.toFixed(4)}`)));
     })), r.true_spot && h('p', {}, `The diamond on the map is where the simulated listener really was, ${distance(first, r.true_spot)} from spot 1.`)));
   }
@@ -552,8 +559,8 @@ async function showResult(r) {
       h('p', {}, `The same search was run ${runs} times on ${r.simulated ? 'made-up skies' : 'wrong dates'}. This match scored higher than ${beaten} of them.`), chancePlot(r.chance)));
   }
   if (r.evidence?.length) {
-    sections.push(h('section', {}, h('h3', {}, 'Matched aircraft'),
-      h('p', {}, 'What was heard, next to what the matched plane would sound like from spot 1.'), r.evidence.map(planeCard)));
+    sections.push(h('section', {}, h('h3', {}, trusted ? 'Matched aircraft' : 'Aircraft that could fit'),
+      h('p', {}, `What was heard, next to what the ${trusted ? 'matched ' : ''}plane would sound like from spot 1.`), r.evidence.map(planeCard)));
   }
   $('#findings').replaceChildren(...sections);
   $('#findings').scrollTop = 0;
