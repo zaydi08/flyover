@@ -116,6 +116,8 @@ def trial(args):
 
 
 def run(a):
+    for t in set(TIMES) - set(a.times):
+        del TIMES[t]
     setup(a.data, a.days)
     jobs = [(k, s, a.setting, a.missing) for s in range(a.first, a.first + a.trials) for k in a.flyovers]
     a.out.parent.mkdir(parents=True, exist_ok=True)
@@ -134,6 +136,7 @@ def main():
     p.add_argument("--trials", type=int, default=100)
     p.add_argument("--first", type=int, default=0, help="first seed")
     p.add_argument("--flyovers", type=int, nargs="+", default=[1, 2, 3])
+    p.add_argument("--times", nargs="+", default=list(TIMES), choices=list(TIMES))
     p.add_argument("--setting", default="typical", choices=list(SETTINGS))
     p.add_argument("--missing", type=float, default=0.0, help="chance that each heard aircraft is absent from the data")
     p.add_argument("--workers", type=int, default=4)

@@ -117,8 +117,11 @@ class Locator:
         for j in range(k):
             # single-tile integrals leave the timing free, so drop that one normalisation term
             lt = lnorm[j] + 0.5 * np.log(2 * np.pi * cov[j][0, 0])
-            r = se.single_tiles(idx[j], self.nd, par[j][0], par[j][1], par[j][2], P[j], lt, self.terrain.args)
+            thin = 1 if k == 1 else 8  # with several flyovers this is only a diffuse background
+            r = se.single_tiles(idx[j][::thin], self.nd, par[j][0], par[j][1], par[j][2], P[j], lt, self.terrain.args)
             r[:, 3] += np.where(n.known[r[:, 0].astype(int)], 0, LN_UNKNOWN_TYPE) + np.log(STEP)
+            r[:, 7] *= thin
+            r[:, 3] += np.log(thin)
             self.tiles.append(r)
         if k == 1:
             T = self.tiles[0]
@@ -127,8 +130,9 @@ class Locator:
             return self._reset()
         index = [se.build_index(i, n.t, n.lat, n.lon) for i in idx]
         H, S = [], []
-        for a in range(k):
-            for b in range(a + 1, k):
+        order = sorted(range(k), key=lambda j: len(idx[j]))  # start from the flyover fewest aircraft fit
+        for i, a in enumerate(order):
+            for b in order[i + 1 :]:
                 rows = se.pairs(idx[a], self.nd, par[a], par[b], index[b], self.terrain.args)
                 h = np.full((len(rows), k), -1, np.int64)
                 h[:, a], h[:, b] = rows[:, 0], rows[:, 1]
