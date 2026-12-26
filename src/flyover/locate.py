@@ -13,15 +13,18 @@ from .score import evidence, reference
 from .tracks import STEP, path_about
 
 # How far real passes stray from the straight-pass fit (turns, climbs, wind), as a covariance of
-# (tca, v, ln d). Measured on simulated passes from 23 December 2026, a day M0 does not test on.
+# (tca, v, ln d) for a typical pass. Measured on simulated passes from 23 and 24 December 2026,
+# days M0 does not test on. Passes that fit a straight line badly get proportionally more.
 SYSTEMATIC = np.array([[1.3**2, 0, 0], [0, 4.0**2, 0.8 * 4.0 * 0.17], [0, 0.8 * 4.0 * 0.17, 0.17**2]])
 # "Heard, but missing from ADS-B": one such pass every five hours, any speed over a 100 m/s span,
 # any distance over three e-folds.
 LN_MISSING = float(np.log(0.2 / 3600 / 100 / 3))
 LN_UNKNOWN_TYPE = float(np.log(0.3))
 INFLATE = 1.3  # frame noise is widened to cover path and wind errors the model lacks
+PATH_NOISE = 0.006  # and by this much of the pitch, for small errors in the published path
 BLUR = 40.0  # m, floor on position error
-MAX_EXACT = 500  # expected number of hypotheses scored with exact curves per question
+# Expected number of hypotheses scored with exact curves per question, for one flyover and for more.
+MAX_EXACT = {True: 4000, False: 60000}
 
 
 @dataclass
@@ -34,7 +37,19 @@ class Answer:
     area50: float  # km2
     area90: float
     nothing: float  # probability left on "no aircraft in the data explains this"
+    confidence: float  # probability within 1 km of the first spot
     level90: float  # probability density (per m2) at the edge of the 90% region
+
+
+def straight_pass_error(e):
+    """Covariance of (tca, v, ln d) including how badly the curve fits a straight pass."""
+    misfit = max(e.chi2 / max(len(e.t) - 4, 1) - e.sd**2, 0) / np.mean(e.f) ** 2
+    return e.cov + SYSTEMATIC * np.clip(misfit / 0.0032**2, 0.6, 6.0)
+
+
+def _noise(e):
+    """Frame noise in Hz, widened for what the model leaves out."""
+    return float(np.hypot(INFLATE * e.sd, PATH_NOISE * np.exp(np.mean(np.log(e.f)))))
 
 
 def _frames(events):
@@ -42,7 +57,7 @@ def _frames(events):
     tq, lf = np.zeros((len(events), m)), np.zeros((len(events), m))
     for i, e in enumerate(events):
         tq[i, : len(e.t)], lf[i, : len(e.t)] = e.t, np.log(e.f)
-    sd = np.array([INFLATE * e.sd / np.exp(np.mean(np.log(e.f))) for e in events])
+    sd = np.array([_noise(e) / np.exp(np.mean(np.log(e.f))) for e in events])
     return tq, lf, np.array([len(e.t) for e in events]), sd
 
 
@@ -84,7 +99,7 @@ class Locator:
     def candidates(self, events, t0, t1):
         """Every tile (one flyover) or multi-aircraft hypothesis for start times in [t0, t1]."""
         n, k = self.nodes, len(events)
-        cov = [e.cov + SYSTEMATIC for e in events]
+        cov = [straight_pass_error(e) for e in events]
         P = [np.linalg.inv(c) for c in cov]
         par = [
             (e.tca, e.v, float(np.log(e.d)), p, float(np.sqrt(c[0, 0])), float(np.sqrt(c[2, 2])))
@@ -105,9 +120,11 @@ class Locator:
             r = se.single_tiles(idx[j], self.nd, par[j][0], par[j][1], par[j][2], P[j], lt, self.terrain.args)
             r[:, 3] += np.where(n.known[r[:, 0].astype(int)], 0, LN_UNKNOWN_TYPE) + np.log(STEP)
             self.tiles.append(r)
-        self.hyp = None
         if k == 1:
-            return self
+            T = self.tiles[0]
+            self.hyp = T[:, :1].astype(np.int64)
+            self.lw, self.start, self.lat, self.lon = T[:, 3], T[:, 4], T[:, 5], T[:, 6]
+            return self._reset()
         index = [se.build_index(i, n.t, n.lat, n.lon) for i in idx]
         H, S = [], []
         for a in range(k):
@@ -135,12 +152,30 @@ class Locator:
             key = np.c_[tr, when, S[:, 1]]
             _, first = np.unique(key, axis=0, return_index=True)
             H, S = H[np.sort(first)], S[np.sort(first)]
-        self.hyp, self.hs = H, S
+        self.hyp = H
+        self.lw, self.start, self.lat, self.lon = S[:, 0], S[:, 2], S[:, 3], S[:, 4]
+        return self._reset()
+
+    def _reset(self):
+        n = len(self.hyp)
+        self.draw = np.random.default_rng(0).random(n)  # fixed, so narrower hints reuse earlier scores
+        self.done = np.zeros(n, bool)
+        self.res = np.zeros((n, 7))
+        self.at = np.zeros((n, 2))
         return self
+
+    def _exactly(self, i):
+        """Exact-curve results for hypotheses i, computed once each. They do not depend on the hints."""
+        new = i[~self.done[i]]
+        if len(new):
+            r, la, lo = self._score(self.hyp[new], self.start[new], self.lat[new], self.lon[new])
+            self.res[new], self.at[new, 0], self.at[new, 1] = r, la, lo
+            self.done[new] = True
+        return self.res[i], self.at[i, 0], self.at[i, 1]
 
     def _score(self, hyp, start, lat, lon):
         tq, lf, nq, sd = _frames(self.events)
-        lnk = np.array([reference(e, INFLATE) for e in self.events])
+        lnk = np.array([reference(e, _noise(e)) for e in self.events])
         r = _exact(hyp, start, lat, lon, self.nodes.track, self.nd, tq, lf, nq, sd, lnk, LN_MISSING, self.terrain.args)
         known = np.where(hyp >= 0, self.nodes.known[hyp], True)
         r[:, 0] += LN_UNKNOWN_TYPE * (~known).sum(1)
@@ -149,17 +184,11 @@ class Locator:
         lo = lon + np.nan_to_num(r[:, 1]) / 6371008.8 / np.cos(lat)
         return r, la, lo
 
-    def ask(self, when, where, rng, probe=None):
+    def ask(self, when, where, probe=None):
         """Posterior for one pair of hints. probe = (lat, lon): also return the density there."""
         k = self.k
         one = k == 1
-        if one:
-            T = self.tiles[0]
-            hyp, lw, start = T[:, :1].astype(np.int64), T[:, 3], T[:, 4]
-            lat, lon = T[:, 5], T[:, 6]
-        else:
-            hyp, lw, start = self.hyp, self.hs[:, 0], self.hs[:, 2]
-            lat, lon = self.hs[:, 3], self.hs[:, 4]
+        hyp, lw, start, lat, lon = self.hyp, self.lw, self.start, self.lat, self.lon
         slack = when.half * 0.02 + 5
         lp = when.ln(np.where(np.abs(start - when.centre) <= when.half + slack,
                               np.clip(start, when.centre - when.half, when.centre + when.half), np.inf))  # fmt: skip
@@ -168,19 +197,19 @@ class Locator:
         a = lw[use] + lp[use]
         # Keep every strong hypothesis; keep weaker ones with a known probability and reweight them.
         q = np.ones(len(use))
-        if len(use) > MAX_EXACT:
+        if len(use) > MAX_EXACT[one]:
             r = np.exp(0.5 * (a - a.max())) + 1e-6
             lo_c, hi_c = 0.0, 1e12
             for _ in range(80):
                 c = np.sqrt(max(lo_c, 1e-12) * hi_c)
-                if np.minimum(1, c * r).sum() > MAX_EXACT:
+                if np.minimum(1, c * r).sum() > MAX_EXACT[one]:
                     hi_c = c
                 else:
                     lo_c = c
             q = np.minimum(1, c * r)
-        take = rng.random(len(use)) < q
+        take = self.draw[use] < q
         use, q = use[take], q[take]
-        res, la, lo = self._score(hyp[use], start[use], lat[use], lon[use])
+        res, la, lo = self._exactly(use)
         st = start[use] + np.nan_to_num(res[:, 3])
         edge = np.clip(st, when.centre - when.half, when.centre + when.half)
         pt = when.ln(edge) - 0.5 * (st - edge) ** 2
@@ -188,6 +217,14 @@ class Locator:
         le = res[:, 0] + pt + pp + (np.log(STEP) if one else 0)
         ok = np.isfinite(le)
         use, q, res, la, lo, le = use[ok], q[ok], res[ok], la[ok], lo[ok], le[ok]
+        if not one and len(use):  # different starting tiles that converged to the same spot are one hypothesis
+            o = np.argsort(-le, kind="stable")
+            tr = np.where(hyp[use] >= 0, self.nodes.track[hyp[use]], -1)
+            here = np.c_[tr, np.round(la * 6371008.8 / 200), np.round(lo * np.cos(la) * 6371008.8 / 200)].astype(
+                np.int64
+            )
+            o = np.sort(o[np.unique(here[o], axis=0, return_index=True)[1]])
+            use, q, res, la, lo, le = use[o], q[o], res[o], la[o], lo[o], le[o]
         C = res[:, 4:7] + np.array([BLUR**2, 0, BLUR**2])
         # Everything below is relative to `top` to avoid underflow.
         ln_none = LN_MISSING * k
@@ -239,9 +276,13 @@ class Locator:
         a50, _ = area(0.5)
         a90, lev = area(0.9)
         order = np.argsort(-(w / (self.speed[hyp[use, 0]] if one else 1)))
+        conf = 0.0
+        if len(order):
+            first = order[0]
+            conf = float((w / q)[distance(la, lo, la[first], lo[first]) < 1000].sum() / total)
         ans = Answer(
             la[order], lo[order], (w / total)[order], hyp[use][order], (1 / q)[order],
-            a50, a90, none / total, lev / total
+            a50, a90, none / total, conf, lev / total
         )  # fmt: skip
         if probe is None:
             return ans
@@ -249,7 +290,7 @@ class Locator:
         near = np.flatnonzero(np.isfinite(lp) & (distance(lat, lon, *probe) < 3000))
         dens = none / where.area
         if len(near):
-            r, nla, nlo = self._score(hyp[near], start[near], lat[near], lon[near])
+            r, nla, nlo = self._exactly(near)
             st = start[near] + np.nan_to_num(r[:, 3])
             edge = np.clip(st, when.centre - when.half, when.centre + when.half)
             l2 = r[:, 0] + when.ln(edge) - 0.5 * (st - edge) ** 2 + where.ln(nla, nlo) + (np.log(STEP) if one else 0)
