@@ -44,13 +44,27 @@ async function map(id) {
 $('#permission').addEventListener('change', (e) => { $('#choose').disabled = !e.target.checked; });
 $('#choose').addEventListener('click', attempt(async () => {
   const answer = await call('choose_file', $('#permission').checked);
-  if (!answer.cancelled) await opened(answer);
+  if (!answer.cancelled) await openFile(answer.path);
 }));
 // The app window reports the path of a dropped file here; the page itself never sees paths.
 window.flyoverDrop = attempt(async (path) => {
   go('recording');
-  await opened(await call('open_path', path, $('#permission').checked));
+  await openFile(path);
 });
+async function openFile(path) {
+  const started = Date.now();
+  // A video kept in iCloud is fetched by macOS the moment it is read, which can take far longer than reading it.
+  const say = () => {
+    const s = Math.round((Date.now() - started) / 1000);
+    $('#opening').textContent = `Reading the sound of ${path.split(/[\\/]/).pop()}${s ? `, ${s} s` : ''}.${s > 8 ? ' If the file is in iCloud, your Mac is downloading it first.' : ''}`;
+  };
+  say();
+  const timer = setInterval(say, 1000);
+  $('#choose').disabled = true;
+  try {
+    await opened(await call('open_path', path, $('#permission').checked));
+  } finally { clearInterval(timer); $('#opening').textContent = ''; $('#choose').disabled = !$('#permission').checked; }
+}
 for (const kind of ['dragenter', 'dragover', 'dragleave', 'drop']) {
   document.addEventListener(kind, (e) => {
     e.preventDefault();
@@ -79,10 +93,7 @@ async function opened(answer) {
   await Promise.all(gram.boxes.map(trace));
   if (!r.sample) suggestPlanes(r);
   // Looking for cuts can take a while, so it must not hold up the picture.
-  const { cuts } = await call('cuts');
-  if (state.recording !== r) return;
-  gram.cuts = [...new Set([...gram.cuts, ...cuts])].sort((a, b) => a - b);
-  listCuts();
+  cutCheck = r.sample ? null : lookForCuts(r);
 }
 
 // ---------------------------------------------------------------- 2. time and place
@@ -358,13 +369,23 @@ async function trace(box) {
   gram.draw(); listBoxes();
 }
 
+/** Why a box can't be searched with, '' if it can, or null while that is being checked. */
+function trouble(box) {
+  const t = gram.traces[box.id];
+  if (!t) return null;
+  if (!t.ok) return t.error;
+  const from = t.points[0][0], to = t.points.at(-1)[0];
+  return $('#unedited').value !== 'yes' && gram.cuts.some((c) => from < c && c < to) ? "Can't be used: there is a cut inside this box. Box one side of it, or remove the cut if it is not real." : '';
+}
+const usable = () => gram.boxes.filter((b) => trouble(b) === '');
+
 let redrawing = false;
 function listBoxes() {
   const names = [...new Set(gram.boxes.map((b) => b.flyover))].sort();
   $('#sum-flyovers').textContent = names.length ? `${names.length} boxed` : '';
   refreshLocate();
   if (!gram.boxes.length) {
-    return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. Two or more flyovers narrow the spot far better than one.'));
+    return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. Three or more flyovers narrow the spot far better than one.'));
   }
   // A trace can finish while someone is typing, so a half-typed number survives the redraw.
   const active = document.activeElement?.dataset?.cell, typed = document.activeElement?.value;
@@ -380,13 +401,13 @@ function listBoxes() {
     },
   });
   const rows = [...gram.boxes].sort((a, b) => a.t_start_s - b.t_start_s).map((box) => {
-    const t = gram.traces[box.id];
+    const bad = trouble(box);
     return h('tr', { className: box.id === gram.selected ? 'selected' : '', onclick: (e) => { if (!e.target.closest('input, select, button')) gram.select(box.id); } },
       h('td', {}, h('select', { 'aria-label': 'Plane', onchange: (e) => { box.flyover = e.target.value; gram.hooks.changed(box); } },
         [...names, free].filter(Boolean).map((n) => h('option', { value: n, selected: n === box.flyover }, n)))),
       h('td', {}, cell(box, 't_start_s', 'Start, seconds', 1), ' to ', cell(box, 't_end_s', 'End, seconds', 1)),
       h('td', {}, cell(box, 'f_low_hz', 'Lowest pitch, Hz', 0), ' to ', cell(box, 'f_high_hz', 'Highest pitch, Hz', 0)),
-      h('td', { className: t && !t.ok ? 'bad' : '' }, !t ? 'Tracing…' : t.ok ? (t.warnings?.[0] ?? 'Curve found') : t.error),
+      h('td', { className: bad ? 'bad' : '' }, bad ?? 'Tracing…', bad === '' && (gram.traces[box.id].warnings?.[0] ?? 'Curve found')),
       h('td', {}, h('button', { type: 'button', className: 'plain', onclick: () => gram.remove(box.id) }, 'Remove')));
   });
   redrawing = true;
@@ -395,6 +416,18 @@ function listBoxes() {
   redrawing = false;
   const again = active && $(`[data-cell="${active}"]`);
   if (again) { again.value = typed; again.focus(); }
+}
+
+let cutCheck = null; // settles when the current file has been checked for cuts
+async function lookForCuts(recording) {
+  $('#cut-check').textContent = 'Checking the recording for cuts. You can box planes meanwhile.';
+  try {
+    const { cuts, maybe = [] } = await call('cuts');
+    if (state.recording !== recording) return;
+    gram.cuts = [...new Set([...gram.cuts, ...cuts])].sort((a, b) => a - b);
+    listCuts(); listBoxes();
+    $('#cut-check').textContent = maybe.length ? `The background changes suddenly at ${maybe.slice(0, 4).map(clock).join(', ')}${maybe.length > 4 ? ` and ${maybe.length - 4} more moments` : ''}. That is often just wind. If the video was edited there, mark a cut.` : '';
+  } catch (e) { if (state.recording === recording) $('#cut-check').textContent = ''; throw e; }
 }
 
 /** Finds are often wrong, so each waits for the person and none is searched on its own. */
@@ -407,7 +440,7 @@ async function suggestPlanes(recording) {
 function listFinds(finds) {
   if (!finds) return $('#finds').replaceChildren();
   if (!finds.length && state.recording.duration_s < 12) return $('#finds').replaceChildren(`This recording is ${Math.round(state.recording.duration_s)} seconds long, which is too short to measure a passing plane. Use one that keeps going while the plane comes and goes.`);
-  if (!finds.length) return $('#finds').replaceChildren('No plane was found automatically. Faint planes are often missed, so look for a line that slopes down and box it.');
+  if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed. Jets are mostly missed, because they make a rushing noise rather than a steady tone, and faint planes can be missed too. Without a tone that falls as a plane passes, Flyover cannot find the spot. If you see a line that slopes down, box it.');
   const rest = (f) => listFinds(finds.filter((x) => x !== f));
   $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), h('ul', { className: 'chips' }, finds.map((f) => {
     const { box } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
@@ -421,11 +454,11 @@ function listFinds(finds) {
 function listCuts() {
   $('#cuts').replaceChildren(...gram.cuts.map((t) => h('li', {}, `Cut at ${clock(t)}`,
     h('button', { type: 'button', className: 'plain', 'aria-label': `Remove cut at ${clock(t)}`, onclick: () => { gram.cuts = gram.cuts.filter((c) => c !== t); stale(); listCuts(); } }, '×'))));
-  gram.draw();
+  gram.draw(); listBoxes();
 }
 function cutMode(on) { gram.cutMode = on; $('#add-cut').setAttribute('aria-pressed', String(on)); $('#gram').style.cursor = on ? 'col-resize' : 'crosshair'; }
 $('#add-cut').addEventListener('click', () => cutMode(!gram.cutMode));
-$('#unedited').addEventListener('change', stale);
+$('#unedited').addEventListener('change', () => { stale(); listBoxes(); });
 $('#zoom-in').addEventListener('click', () => {
   const box = gram.boxes.find((b) => b.id === gram.selected);
   if (!box) return gram.zoom(0.6);
@@ -437,28 +470,48 @@ $('#zoom-fit').addEventListener('click', () => gram.show(0, gram.duration));
 $('#fmax').addEventListener('change', (e) => gram.setTop(Number(e.target.value)));
 
 function refreshLocate() {
-  const sample = state.recording?.sample, good = gram.boxes.filter((b) => gram.traces[b.id]?.ok).length;
+  const sample = state.recording?.sample, good = usable().length;
   const fetching = !sample && download(state.estimate);
   const why = sample ? 'This sample was searched in advance with its original boxes, so moving them does not change the result.'
     : !state.hasEngine ? 'The search is still being built, so this recording cannot be located yet.'
       : !state.request ? 'Finish the time and place first.' : state.estimate?.problem ? state.estimate.problem
-        : !good ? 'Box at least one flyover first.' : fetching ? `Flights for ${state.estimate.download_days.join(' and ')} come first${state.estimate.download_bytes ? `, a ${(state.estimate.download_bytes / 1e9).toFixed(1)} GB download` : ''}. Up to 0.3 GB per day is kept, so the next search of that day starts at once.` : '';
+        : !gram.boxes.length ? 'Box at least one flyover first.'
+          : !good ? (gram.boxes.some((b) => trouble(b) === null) ? 'Checking whether the box can be measured.' : 'None of these boxes can be used, so there is nothing to search with. The table says why.')
+            : fetching ? `Flights for ${state.estimate.download_days.join(' and ')} come first${state.estimate.download_bytes ? `, a ${(state.estimate.download_bytes / 1e9).toFixed(1)} GB download` : ''}. Up to 0.3 GB per day is kept, so the next search of that day starts at once.` : '';
   $('#locate').disabled = !(state.request && (sample || (state.hasEngine && good && !state.estimate?.problem)));
   $('#locate').textContent = sample ? 'Show the result' : fetching ? 'Get flights and find the spot' : 'Find the spot';
   $('#locate-why').textContent = why;
 }
 
+/** ": 12% of 4.0 GB, about 6 min left" */
+function pace(share, from, since, size) {
+  const seconds = (Date.now() - since) / 1000, gone = share - from;
+  const left = seconds > 5 && gone > 0 ? ((1 - share) * seconds) / gone : null;
+  const one = state.estimate?.download_days?.length === 1 && size;
+  return `: ${Math.floor(share * 100)}%${one ? ` of ${(size / 1e9).toFixed(1)} GB` : ''}${left == null ? '' : left < 90 ? `, about ${Math.ceil(left / 5) * 5} s left` : `, about ${Math.ceil(left / 60)} min left`}`;
+}
+
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const locate = attempt(async () => {
   const [time, place] = hints();
-  const boxes = gram.boxes.filter((b) => gram.traces[b.id]?.ok).map((b) => ({ ...b, points: gram.traces[b.id].points }));
+  const boxes = usable().map((b) => ({ ...b, points: gram.traces[b.id].points }));
   const unedited = { yes: true, no: false }[$('#unedited').value] ?? null;
-  let job = await call('locate', time, place, boxes, gram.cuts, unedited);
+  const size = state.estimate?.download_bytes, recording = state.recording;
+  if (cutCheck && !unedited) { // the search must know the cuts, unless the person says there are none
+    $('#stage').textContent = 'Finishing the check for cuts'; $('#busy progress').removeAttribute('value'); $('#busy').hidden = false;
+    let stop;
+    const cancelled = new Promise((resolve) => { stop = () => resolve(true); $('#cancel').addEventListener('click', stop); });
+    const quit = await Promise.race([cutCheck.catch(() => false), cancelled]);
+    $('#cancel').removeEventListener('click', stop); $('#busy').hidden = true;
+    if (quit || state.recording !== recording) return;
+  }
+  let job = await call('locate', time, place, boxes, gram.cuts, unedited), since = Date.now(), stage = null, from = 0;
   $('#busy').hidden = job.state !== 'running';
   try {
     while (job.state === 'running') {
       $('#busy progress').value = job.progress;
-      $('#stage').textContent = job.stage ?? 'Searching past flights';
+      if (job.stage !== stage) { stage = job.stage; since = Date.now(); from = job.progress; }
+      $('#stage').textContent = `${stage ?? 'Searching past flights'}${stage?.startsWith('Downloading') ? pace(job.progress, from, since, size) : ''}`;
       await pause(250);
       job = await call('progress');
     }
@@ -476,11 +529,14 @@ $('#cancel').addEventListener('click', () => call('cancel'));
 // ---------------------------------------------------------------- 4. result
 
 async function showResult(r) {
-  const located = r.verdict === 'located', nothing = r.verdict === 'no_flight_data', first = r.spots[0];
+  // On real recordings the percentages have been wrong, so they show only once wrong dates were clearly beaten.
+  const trusted = r.simulated || r.chance?.passed === true;
+  const located = trusted && r.verdict === 'located', nothing = r.verdict === 'no_flight_data', first = r.spots[0];
   const area = (level) => { const a = r.regions.find((x) => x.level === level)?.area_km2; return a == null ? 'Not reached' : a < 0.1 ? 'Under 0.1 km²' : `${rough(a)} km²`; };
   const beaten = r.chance?.wrong_date_scores?.filter((x) => x < r.chance.score).length, runs = r.chance?.wrong_date_scores?.length;
   $('#sum-result').textContent = located ? `Near ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence';
   pick('region', '1');
+  $('#region-filter').hidden = !trusted;
 
   const verdict = h('div', { className: 'verdict' },
     h('span', { className: 'tag' }, r.simulated ? 'Simulated' : 'Unproven'),
@@ -488,21 +544,25 @@ async function showResult(r) {
     h('p', {}, located
       ? `Spot 1 is ${percent(first.probability)} likely${r.spots.length > 1 ? `, and ${r.spots.length - 1} other spot${r.spots.length > 2 ? 's' : ''} also fit` : ''}.`
       : nothing ? `${r.reason} This says nothing about whether the sound could be matched.`
-        : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
+        : !trusted && r.spots.length ? 'The map shows where the sound could fit, not where it was recorded.'
+          : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
+  const doubt = !trusted && r.spots.length > 0 && h('div', { className: 'warn', id: 'doubt' }, h('b', {}, 'Do not trust these places'),
+    'On real recordings this search has been sure of places more than 1,000 km from the right one. ',
+    r.chance ? 'Flights from wrong dates fit this sound about as well.' : 'It cannot yet compare its answer with wrong dates, which would show a chance match.');
   const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
   const stats = h('dl', { className: 'stats' },
     h('div', {}, h('dt', {}, '50% region'), h('dd', {}, area(0.5))), h('div', {}, h('dt', {}, '90% region'), h('dd', {}, area(0.9))));
-  const sections = [verdict, ...warnings, !nothing && h('section', {}, stats,
+  const sections = [verdict, doubt, ...warnings, !nothing && trusted && h('section', {}, stats,
     r.spread >= 0.05 && h('p', {}, `There is a ${percent(r.spread)} chance it is somewhere else in the area entirely.`),
-    h('p', {}, r.simulated ? 'These figures come from a simulation and say nothing about accuracy on real recordings.' : 'This search has only been tested on simulated recordings. Treat the spot as a lead to check, not an answer.'))].filter(Boolean);
+    h('p', {}, r.simulated ? 'These figures come from a simulation and say nothing about accuracy on real recordings.' : 'Treat the spot as a lead to check, not an answer.'))].filter(Boolean);
 
   if (r.spots.length) {
     const most = Math.max(...r.spots.map((x) => x.probability));
-    sections.push(h('section', {}, h('h3', {}, 'Likely spots'), h('ol', { className: 'spots' }, r.spots.map((spot, i) => {
+    sections.push(h('section', {}, h('h3', {}, trusted ? 'Likely spots' : 'Places that could fit'), h('ol', { className: 'spots' }, r.spots.map((spot, i) => {
       const bar = h('span', { className: 'bar' });
       bar.style.width = `${(spot.probability / most) * 100}%`;
       return h('li', {}, h('button', { type: 'button', onclick: async () => (await map('result-map')).go(spot) },
-        h('b', {}, String(i + 1)), h('span', {}, `${spot.near.km} km from ${spot.near.label}`), h('span', {}, percent(spot.probability)), bar,
+        h('b', {}, String(i + 1)), h('span', {}, `${spot.near.km} km from ${spot.near.label}`), trusted && h('span', {}, percent(spot.probability)), trusted && bar,
         h('small', {}, `${spot.lat.toFixed(4)}, ${spot.lon.toFixed(4)}`)));
     })), r.true_spot && h('p', {}, `The diamond on the map is where the simulated listener really was, ${distance(first, r.true_spot)} from spot 1.`)));
   }
@@ -511,8 +571,8 @@ async function showResult(r) {
       h('p', {}, `The same search was run ${runs} times on ${r.simulated ? 'made-up skies' : 'wrong dates'}. This match scored higher than ${beaten} of them.`), chancePlot(r.chance)));
   }
   if (r.evidence?.length) {
-    sections.push(h('section', {}, h('h3', {}, 'Matched aircraft'),
-      h('p', {}, 'What was heard, next to what the matched plane would sound like from spot 1.'), r.evidence.map(planeCard)));
+    sections.push(h('section', {}, h('h3', {}, trusted ? 'Matched aircraft' : 'Aircraft that could fit'),
+      h('p', {}, `What was heard, next to what the ${trusted ? 'matched ' : ''}plane would sound like from spot 1.`), r.evidence.map(planeCard)));
   }
   $('#findings').replaceChildren(...sections);
   $('#findings').scrollTop = 0;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from functools import cached_property
 
 import numpy as np
@@ -17,15 +18,18 @@ class AudioSession:
     def __init__(self, path):
         self.path = path
         self.recording = load(path)
+        self._cuts, self._looking = None, threading.Lock()
 
     @property
     def duration_s(self) -> float:
         return self.recording.duration_s
 
-    @cached_property
-    def _cut_list(self) -> list[_cuts.Cut]:
-        r = self.recording
-        return _cuts.find_cuts(self.path, r.samples, r.rate, r.info)
+    def _find_cuts(self) -> list[_cuts.Cut]:
+        with self._looking:  # a second caller waits for the first one's answer
+            if self._cuts is None:
+                r = self.recording
+                self._cuts = _cuts.find_cuts(self.path, r.samples, r.rate, r.info)
+        return self._cuts
 
     @cached_property
     def _lines(self) -> np.ndarray:
@@ -44,7 +48,7 @@ class AudioSession:
 
     def cuts(self) -> list[dict]:
         """Slower than the rest, so call it in the background after opening a file."""
-        return [{"time_s": c.time_s, "confidence": c.confidence, "reasons": c.reasons} for c in self._cut_list]
+        return [{"time_s": c.time_s, "confidence": c.confidence, "reasons": c.reasons} for c in self._find_cuts()]
 
     def spectrogram(
         self,
@@ -74,13 +78,16 @@ class AudioSession:
             "f0_hz": fmin,
             "df_hz": (fmax - fmin) / rows,
             "duration_s": self.duration_s,
-            "cuts": [c.time_s for c in self._cut_list] if "_cut_list" in self.__dict__ else None,
+            "cuts": None if self._cuts is None else [c.time_s for c in self._cuts],
         }
 
     def curve(self, box: Box) -> Curve:
-        """Arrays for the curve fitter: arrival time, pitch and 1-sigma error."""
+        """Arrays for the curve fitter: arrival time, pitch and 1-sigma error.
+
+        Warns about cuts inside the box once cuts() has run. It never waits for that, which can take minutes.
+        """
         curve = trace_box(self.recording.samples, self.recording.rate, box, self._lines)
-        inside = [c.time_s for c in self._cut_list if box.t0 < c.time_s < box.t1]
+        inside = [c.time_s for c in self._cuts or () if box.t0 < c.time_s < box.t1]
         if curve.ok and inside:
             at = ", ".join(f"{t:.1f} s" for t in inside)
             curve.warnings.append(f"There may be a cut inside this box (at {at}).")

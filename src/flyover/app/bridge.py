@@ -62,6 +62,9 @@ def load_audio():
     return AudioSession
 
 
+TOO_WEAK = "Can't be used: this line is too short or too faint to measure. Box a longer, clearer one."
+
+
 def load_engine():
     """The locator (``estimate`` and ``locate``), or None while it is not in this build."""
     try:
@@ -107,7 +110,7 @@ class Bridge:
     def choose_file(self, permission):
         self._need_permission(permission)
         path = self._pick_file() if self._pick_file else None
-        return self._open(path) if path else {"cancelled": True}
+        return {"path": path} if path else {"cancelled": True}
 
     @answer
     def open_path(self, path, permission):
@@ -202,8 +205,13 @@ class Bridge:
     def cuts(self):
         """Likely edits, in seconds. Slow on long files, so the page asks after showing the picture."""
         if self._sample:
-            return {"cuts": []}
-        return {"cuts": [c["time_s"] for c in self._need_session().cuts()]}
+            return {"cuts": [], "maybe": []}
+        found = self._need_session().cuts()
+        # One weak sign is usually wind or a passing car, so only stronger finds may separate flyovers.
+        return {
+            "cuts": [c["time_s"] for c in found if c["confidence"] == "likely"],
+            "maybe": [c["time_s"] for c in found if c["confidence"] != "likely"],
+        }
 
     @answer
     def suggest(self):
@@ -215,7 +223,11 @@ class Bridge:
     def trace(self, box):
         if not self._sample:
             result = self._need_session().trace(box)
-            return {"trace": {**result, "points": [[p["t_s"], p["f_hz"], p["sigma_hz"]] for p in result["points"]]}}
+            points = [[p["t_s"], p["f_hz"], p["sigma_hz"]] for p in result["points"]]
+            engine = load_engine()
+            if result["ok"] and engine and not engine.usable(points):
+                result |= {"ok": False, "error": TOO_WEAK}
+            return {"trace": {**result, "points": points}}
         middle = (box["f_low_hz"] + box["f_high_hz"]) / 2
         found = []
         for points in self._sample["traces"].values():

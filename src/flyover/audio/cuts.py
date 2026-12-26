@@ -150,26 +150,43 @@ def hum_breaks(x: np.ndarray, rate: int) -> list[Cut]:
     return cuts
 
 
-def scene_changes(path, start: float = 0.0, threshold: float = 0.4) -> list[Cut]:
-    """Moments where the picture changes completely."""
+def _picture_jumps(path, threshold: float, before=(), start: float = 0.0) -> list[float]:
+    """Times where a picture differs from the one before it by more than ``threshold``."""
     cmd = [
-        _tool("ffmpeg"),
-        "-v",
-        "info",
-        "-nostdin",
-        *_PROTOCOLS,
-        "-i",
-        _url(path),
-        "-an",
-        "-vf",
-        f"scale=160:-2,select='gt(scene,{threshold})',showinfo",
-        "-f",
-        "null",
-        "-",
-    ]
+        _tool("ffmpeg"), "-v", "info", "-nostdin", *_PROTOCOLS, *before, "-i", _url(path), "-an", "-vf",
+        f"scale=160:-2,select='gt(scene,{threshold})',showinfo", "-f", "null", "-",
+    ]  # fmt: skip
     run = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
-    times = re.findall(r"Parsed_showinfo.*?pts_time:\s*([\d.]+)", run.stderr)
-    return [Cut(float(t) - start, "possible", ["The picture changes suddenly."]) for t in times]
+    return [start + float(t) for t in re.findall(r"Parsed_showinfo.*?pts_time:\s*([\d.]+)", run.stderr)]
+
+
+def _key_pictures(path) -> list[float]:
+    """Times of the pictures stored whole, usually one a second. The others only describe changes to them."""
+    cmd = [
+        _tool("ffprobe"), "-v", "error", *_PROTOCOLS, "-select_streams", "v:0",
+        "-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", _url(path),
+    ]  # fmt: skip
+    rows = (r.split(",") for r in subprocess.run(cmd, capture_output=True, text=True).stdout.splitlines())
+    return sorted(float(r[0]) for r in rows if len(r) >= 2 and r[1].startswith("K") and r[0] != "N/A")
+
+
+def scene_changes(path, threshold: float = 0.4) -> list[Cut]:
+    """Moments where the picture changes completely.
+
+    Decoding every picture of a phone's 4K video takes minutes. So only the whole pictures are compared
+    first, and every picture is decoded only where two of those differ. Something shown and gone again
+    between two whole pictures is missed.
+    """
+    keys = _key_pictures(path)
+    if len(keys) < 2 or max(np.diff(keys)) > 3:  # too far apart to say much about what happens between them
+        return [Cut(t, "possible", ["The picture changes suddenly."]) for t in _picture_jumps(path, threshold)]
+    times = []
+    for t in _picture_jumps(path, threshold / 2, ["-skip_frame", "nokey"]):
+        i = min(range(len(keys)), key=lambda i: abs(keys[i] - t))
+        first = keys[max(i - 1, 0)]
+        span = ["-ss", f"{first:.3f}", "-t", f"{keys[i] - first + 0.2:.3f}"]
+        times += _picture_jumps(path, threshold, span, first)
+    return [Cut(t, "possible", ["The picture changes suddenly."]) for t in sorted({round(t, 2) for t in times})]
 
 
 def gap_cuts(gaps: list[Gap]) -> list[Cut]:

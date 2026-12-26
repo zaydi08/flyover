@@ -39,8 +39,8 @@ def window(start, hours, zone="UTC"):
     return {"zone": zone, "start_utc": a.isoformat(), "end_utc": (a + timedelta(hours=hours)).isoformat()}
 
 
-def run(req, flyovers=None):
-    return api.locate(req, flyovers or SAVED["flyovers"], lambda *_: None)
+def run(req, flyovers=None, simulated=True):
+    return api.locate(req, flyovers or SAVED["flyovers"], lambda *_: None, simulated)
 
 
 def km_off(result):
@@ -50,13 +50,29 @@ def km_off(result):
 
 def test_two_traced_flyovers_find_the_simulated_listener():
     result = run(request())
-    assert result["verdict"] == "located" and not result["simulated"]
+    assert result["verdict"] == "located" and result["simulated"]
     assert km_off(result) < 0.2
     assert sum(c[2] for c in result["cells"]) + result["spread"] == pytest.approx(1, abs=1e-3)
     for card in result["evidence"]:
         assert card["matched"] and card["fit_error_hz"] < 1
         assert card["predicted"]["closest_time_s"] == pytest.approx(card["measured"]["closest_time_s"], abs=5)
     json.dumps(result)
+
+
+def test_a_real_file_is_never_located_without_the_wrong_date_check():
+    result = run(request(), simulated=False)
+    assert result["spots"][0]["probability"] > 0.5 and not result["simulated"]
+    assert result["verdict"] == "not_enough_evidence" and result["reason"] == api.UNCHECKED
+
+
+@pytest.mark.parametrize(
+    "passed, verdict", [(True, "located"), (False, "not_enough_evidence"), (None, "not_enough_evidence")]
+)
+def test_only_a_passed_wrong_date_check_lets_a_real_file_through(passed, verdict):
+    chance = {"score": 9, "wrong_date_scores": [1, 2], "passed": passed}
+    assert api.hold_back({"verdict": "located", "reason": None, "chance": chance})["verdict"] == verdict
+    weak = {"verdict": "not_enough_evidence", "reason": "Because.", "chance": chance}
+    assert api.hold_back(weak)["reason"] == "Because."
 
 
 def test_each_spots_own_time_zone_gives_the_same_answer():
@@ -204,3 +220,13 @@ def test_the_archive_is_used_when_no_ready_made_day_exists(monkeypatch):
     sizes = {"aa": 20, "ab": 5}
     monkeypatch.setattr(flights, "_size", lambda url: sizes.get(url[-2:], 0))
     assert list(flights.source(date(2026, 1, 2)).values()) == [20, 5]
+
+
+def test_a_box_is_judged_by_the_same_fit_as_the_search():
+    whole = SAVED["flyovers"][0]["points"]
+    assert api.usable(whole) is True
+    start = whole[0][0]
+    short = [p for p in whole if p[0] < start + 7]
+    assert api.usable(short) is False and api.usable([]) is False
+    with pytest.raises(flights.FlightError):
+        run(request(), [{**SAVED["flyovers"][0], "points": short}])
