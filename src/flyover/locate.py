@@ -47,6 +47,20 @@ def straight_pass_error(e):
     return e.cov + SYSTEMATIC * np.clip(misfit / 0.0032**2, 0.6, 6.0)
 
 
+def _prior(when, where, start, lat, lon, slack=0.0, chunk=1 << 20):
+    """Indices of the entries the hints allow, and their ln prior. Works in chunks to save memory."""
+    idx, val = [], []
+    for a in range(0, len(start), chunk):
+        s = start[a : a + chunk].astype(np.float64)
+        i = np.flatnonzero(np.abs(s - when.centre) <= when.half + slack)
+        s = np.clip(s[i], when.centre - when.half, when.centre + when.half)
+        p = when.ln(s) + where.ln(lat[a + i].astype(np.float64), lon[a + i].astype(np.float64))
+        ok = np.isfinite(p)
+        idx.append(a + i[ok])
+        val.append(p[ok])
+    return (np.concatenate(idx), np.concatenate(val)) if idx else (np.empty(0, np.int64), np.empty(0))
+
+
 def _noise(e):
     """Frame noise in Hz, widened for what the model leaves out."""
     return float(np.hypot(INFLATE * e.sd, PATH_NOISE * np.exp(np.mean(np.log(e.f)))))
@@ -118,15 +132,16 @@ class Locator:
             # single-tile integrals leave the timing free, so drop that one normalisation term
             lt = lnorm[j] + 0.5 * np.log(2 * np.pi * cov[j][0, 0])
             thin = 1 if k == 1 else 8  # with several flyovers this is only a diffuse background
-            r = se.single_tiles(idx[j][::thin], self.nd, par[j][0], par[j][1], par[j][2], P[j], lt, self.terrain.args)
-            r[:, 3] += np.where(n.known[r[:, 0].astype(int)], 0, LN_UNKNOWN_TYPE) + np.log(STEP)
-            r[:, 7] *= thin
-            r[:, 3] += np.log(thin)
-            self.tiles.append(r)
+            who, r = se.single_tiles(
+                idx[j][::thin], self.nd, par[j][0], par[j][1], par[j][2], P[j], lt, self.terrain.args
+            )
+            r[:, 0] += np.where(n.known[who], 0, LN_UNKNOWN_TYPE).astype(np.float32) + np.float32(np.log(STEP * thin))
+            r[:, 4] *= thin
+            self.tiles.append((who, r))
         if k == 1:
-            T = self.tiles[0]
-            self.hyp = T[:, :1].astype(np.int64)
-            self.lw, self.start, self.lat, self.lon = T[:, 3], T[:, 4], T[:, 5], T[:, 6]
+            who, r = self.tiles[0]
+            self.hyp = who[:, None]
+            self.lw, self.start, self.lat, self.lon = r[:, 0], r[:, 1], r[:, 2], r[:, 3]
             return self._reset()
         index = [se.build_index(i, n.t, n.lat, n.lon) for i in idx]
         H, S = [], []
@@ -164,7 +179,7 @@ class Locator:
         n = len(self.hyp)
         self.draw = np.random.default_rng(0).random(n)  # fixed, so narrower hints reuse earlier scores
         self.done = np.zeros(n, bool)
-        self.res = np.zeros((n, 7))
+        self.res = np.zeros((n, 7))  # untouched rows cost no memory
         self.at = np.zeros((n, 2))
         return self
 
@@ -172,7 +187,10 @@ class Locator:
         """Exact-curve results for hypotheses i, computed once each. They do not depend on the hints."""
         new = i[~self.done[i]]
         if len(new):
-            r, la, lo = self._score(self.hyp[new], self.start[new], self.lat[new], self.lon[new])
+            r, la, lo = self._score(
+                self.hyp[new].astype(np.int64),
+                *(x[new].astype(np.float64) for x in (self.start, self.lat, self.lon)),
+            )
             self.res[new], self.at[new, 0], self.at[new, 1] = r, la, lo
             self.done[new] = True
         return self.res[i], self.at[i, 0], self.at[i, 1]
@@ -193,12 +211,9 @@ class Locator:
         k = self.k
         one = k == 1
         hyp, lw, start, lat, lon = self.hyp, self.lw, self.start, self.lat, self.lon
-        slack = when.half * 0.02 + 5
-        lp = when.ln(np.where(np.abs(start - when.centre) <= when.half + slack,
-                              np.clip(start, when.centre - when.half, when.centre + when.half), np.inf))  # fmt: skip
-        lp = lp + where.ln(lat, lon)
-        use = np.flatnonzero(np.isfinite(lp))
-        a = lw[use] + lp[use]
+        use, lp = _prior(when, where, start, lat, lon, when.half * 0.02 + 5)
+        near = use[distance(lat[use], lon[use], *probe) < 3000] if probe else None
+        a = lw[use] + lp
         # Keep every strong hypothesis; keep weaker ones with a known probability and reweight them.
         q = np.ones(len(use))
         if len(use) > MAX_EXACT[one]:
@@ -234,11 +249,11 @@ class Locator:
         ln_none = LN_MISSING * k
         diffuse = []
         if not one:  # exactly one flyover explained by data, the rest missing
-            for T in self.tiles:
-                p = when.ln(T[:, 4]) + where.ln(T[:, 5], T[:, 6])
-                f = np.isfinite(p)
-                p = p[f] + T[f, 3] + LN_MISSING * (k - 1)
-                diffuse.append((p, STEP * self.speed[T[f, 0].astype(int)] * np.sqrt(2 * np.pi) * T[f, 7]))
+            for who, T in self.tiles:
+                f, p = _prior(when, where, T[:, 1], T[:, 2], T[:, 3])
+                area = STEP * self.speed[who[f]] * np.sqrt(2 * np.pi) * T[f, 4]
+                close = distance(T[f, 2], T[f, 3], *probe) < 400 if probe else np.zeros(len(f), bool)
+                diffuse.append((p + T[f, 0] + LN_MISSING * (k - 1), area, close))
         dl = np.concatenate([d[0] for d in diffuse]) if diffuse else np.empty(0)
         da = np.concatenate([d[1] for d in diffuse]) if diffuse else np.empty(0)
         top = max([ln_none, *(x.max() for x in (le, dl) if len(x))])
@@ -291,7 +306,6 @@ class Locator:
         if probe is None:
             return ans
         # Density at a given point, from every hypothesis near it (not only the sampled ones).
-        near = np.flatnonzero(np.isfinite(lp) & (distance(lat, lon, *probe) < 3000))
         dens = none / where.area
         if len(near):
             r, nla, nlo = self._exactly(near)
@@ -314,7 +328,6 @@ class Locator:
             m = (yy * dx * dx - 2 * xy * dx * dy + xx * dy * dy) / D
             dens += (np.exp(l2 - top - 0.5 * m) / (2 * np.pi * np.sqrt(D))).sum()
         if len(dl):
-            T = np.concatenate([T[np.isfinite(when.ln(T[:, 4]) + where.ln(T[:, 5], T[:, 6]))] for T in self.tiles])
-            c = distance(T[:, 5], T[:, 6], *probe) < 400
+            c = np.concatenate([d[2] for d in diffuse])
             dens += (dw / da)[c].max() if c.any() else 0.0
         return ans, dens / total
