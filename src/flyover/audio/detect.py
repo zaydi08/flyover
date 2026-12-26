@@ -3,7 +3,8 @@
 On a logarithmic pitch axis every tone of a plane makes the same falling curve, whose
 shape depends only on speed and on distance / speed. So the detector slides a set of
 physically possible curves over the whole recording and adds up the evidence along each.
-Hum stays level, sirens rise as well as fall, and cars are too slow for these shapes.
+Hum stays level. An engine changing speed rises as well as falls, which a plane passing
+overhead never does, so rising tones around the same moment count against a find.
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import numpy as np
 from numba import njit, prange
 
 from ..physics import straight_flyby
+from .extract import AudioError
+from .measure import curve_to_event
 from .spectrogram import noise_floor, stft_power
 from .trace import Box, Curve, trace_box
 
@@ -27,8 +30,11 @@ TIMES = np.geomspace(1.5, 25.0, 9)  # distance / speed, s
 REACH = 45.0  # s either side of the closest point
 PEAK_SNR = 12.0  # tone-to-noise power at the closest point the score is tuned for
 SNR_CAP = 25.0  # so a bang or one loud moment can't carry a detection
-LIKELY = 300.0  # no false detection reached this on the tuning recordings
-POSSIBLE = 150.0  # worth showing to the user, not worth using unasked
+LIKELY = 300.0
+POSSIBLE = 150.0
+MAX_RISE = 0.6  # most evidence for rising tones allowed, as a share of the falling score
+LIKELY_RISE = 0.4
+RISE_S = 30.0  # how far from the closest point rising tones count
 MIN_GAIN = 0.35  # leaves out moments when the plane is too far off to be heard
 CHUNK_S = 600.0
 
@@ -43,10 +49,11 @@ class Found:
     distance: float
     boxes: list[Box] = field(default_factory=list)
     curve: Curve | None = None
+    rise: float = 0.0  # score of the best rising curve nearby
 
     @property
     def confidence(self) -> str:
-        return "likely" if self.score >= LIKELY else "possible"
+        return "likely" if self.score >= LIKELY and self.rise < LIKELY_RISE * self.score else "possible"
 
 
 def log_spectrogram(x: np.ndarray, rate: int, t0: float, t1: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -167,6 +174,42 @@ def _candidates(x, rate, lines, min_score):
     return sorted(found, reverse=True)
 
 
+def _rise_score(x, rate, lines, t) -> float:
+    """How well the best rising curve near ``t`` scores, by the same measure as a falling one."""
+    shift, strength, kind = _shapes()
+    gain = (strength / (1 + strength)).astype(np.float32)
+    cost = np.log1p(strength).astype(np.float32)
+    need = np.ceil(np.maximum(0.7 * kind[:, 1], 1.5) / STEP_S).astype(np.int64)
+    side = RISE_S + REACH
+    times, pitch, snr = log_spectrogram(x, rate, max(t - side, 0), min(t + side, len(x) / rate))
+    snr = np.minimum(snr, SNR_CAP)
+    for line in lines:
+        snr[:, np.abs(pitch - line) < 1.0] = 1.0
+    best, which = _scan(snr, -shift, gain, cost, need)
+    best[np.abs(times - t) >= RISE_S] = 0
+    rise = 0.0
+    for _ in range(6):  # the strongest few, since hum can lead before the straight part is taken out
+        i, j = np.unravel_index(best.argmax(), best.shape)
+        if best[i, j] <= rise:
+            break
+        k = which[i, j]
+        rise = max(rise, _bend_score(snr, i, j, -shift[k], gain[k], cost[k]))
+        best[max(0, i - 8) : i + 9, max(0, j - 16) : j + 17] = 0
+    return rise
+
+
+def _measurable(curve: Curve, v: float, d: float) -> bool:
+    """Whether the traced curve gives a speed and distance, and they agree with the detector's.
+
+    The search needs both, so a find without them is no use, and engines rarely pass.
+    """
+    try:
+        e = curve_to_event(curve)
+    except AudioError:
+        return False
+    return 0.7 < e.v / v < 1.4 and 0.5 < e.d / d < 2.0
+
+
 def _box(t, f0, v, tau, duration) -> Box:
     side = float(np.clip(3 * tau, 8, 30))
     a, b = max(t - side, 0.0), min(t + side, duration)
@@ -177,7 +220,7 @@ def _box(t, f0, v, tau, duration) -> Box:
 def find_flyovers(
     x: np.ndarray, rate: int, lines: np.ndarray | None = None, min_score: float = POSSIBLE
 ) -> list[Found]:
-    """Planes in the recording, in time order. Every one has a curve that could be traced."""
+    """Planes in the recording, in time order. Every one has a curve that could be measured."""
     lines = np.zeros(0) if lines is None else lines
     planes: list[Found] = []
     for score, t, f0, v, tau in _candidates(x, rate, lines, min_score):
@@ -188,6 +231,8 @@ def find_flyovers(
             same.boxes.append(box)
             continue
         curve = trace_box(x, rate, box, lines)
-        if curve.ok:
+        if curve.ok and _measurable(curve, v, v * tau):
             planes.append(Found(t, score, float(v), float(v * tau), [box], curve))
-    return sorted(planes, key=lambda p: p.time_s)
+    for p in planes:
+        p.rise = _rise_score(x, rate, lines, p.time_s)
+    return sorted((p for p in planes if p.rise < MAX_RISE * p.score), key=lambda p: p.time_s)

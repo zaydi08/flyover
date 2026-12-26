@@ -155,39 +155,66 @@ drift problem and was then used to fix it. Results from recordings 4 and 6 had b
   become one plane.
 - **Every find needs the user's yes.** The app gets boxes labelled "likely" or "possible", and neither goes to the search
   unasked, because a false plane can point the map at the wrong place.
-- **Limits.** "Likely" starts at a score of 300. The highest false score on the tuning recordings was 283. "Possible"
-  starts at 150.
-- **Speed.** Scanning a 1-hour recording took 19 seconds on 4 cores, after about 4 seconds to open it.
+- **Engines.** The first version mistook cars and trucks for planes, because an engine that speeds up and slows down also
+  has a falling half. Two checks remove most of them. Rising tones within 30 s count against a find, since a plane passing
+  by never rises. And the traced curve must give a speed and distance that agree with the detector's.
+- **What that costs.** Finds that cannot be measured are dropped, although some are real planes. The search could not use
+  them anyway, but the user is not told a plane was heard.
+- **Limits.** "Possible" starts at a score of 150, with rising evidence below 60% of it. "Likely" needs 300 and 40%.
+- **Speed.** Scanning a 1-hour recording takes about 25 seconds on 4 cores.
 
 ### Real recordings, none used for tuning
 
-Reproduce with `make detect-bench`, after unpacking AeroSonicDB into `$(DATA)/aerosonicdb`. Tuning used street recordings
-1 to 3 and 40 propeller clips from the dataset's training half. The limits were fixed before this was run, and it was run
-once.
+Reproduce with `make detect-bench`, after unpacking AeroSonicDB into `$(DATA)/aerosonicdb`; the script says how to add the
+other streets. Tuning used Adelaide street recordings 1, 2, 3 and 5, the 40 clips in `detect_tuning_clips.csv`, 2.1 hours of
+Barcelona at night (BCN Dataset, CC BY 4.0) and 1.5 hours of Finnish streets (TUT Sound Events 2017, non-commercial).
+Recording 5 was held out for the first version and moved to tuning when its mistakes were studied. "Second run" marks
+sounds the first version was also scored on. Limits were fixed before this run.
 
 | Clips with one aircraft | Clips | Found, likely | Found, likely or possible |
 |---|---|---|---|
-| Turboprop | 15 | 15 (100%) | 15 |
-| Piston propeller | 7 | 6 (86%) | 6 |
-| Jet | 73 | 9 (12%) | 23 |
+| Turboprop, never run before | 52 | 44 (85%) | 49 |
+| Piston propeller, never run before | 19 | 6 (32%) | 7 |
+| Turboprop, second run | 15 | 14 (93%) | 15 |
+| Piston propeller, second run | 7 | 3 (43%) | 5 |
+| Jet, second run | 73 | 5 (7%) | 16 |
 
 | Street recording, 1 hour | Labelled aircraft | Of those, found | Right | Wrong | Unclear |
 |---|---|---|---|---|---|
-| 4, likely | 13 | 6 | 6 | 0 | 0 |
-| 5, likely | 9 | 2 | 2 | 6 | 0 |
+| 4, likely | 13 | 5 | 5 | 0 | 0 |
 | 6, likely | 11 | 2 | 2 | 1 | 0 |
-| All, likely | 33 | 10 | 10 | 7 | 0 |
-| 4, likely or possible | 13 | 6 | 8 | 6 | 1 |
-| 5, likely or possible | 9 | 5 | 6 | 13 | 0 |
-| 6, likely or possible | 11 | 4 | 5 | 2 | 0 |
-| All, likely or possible | 33 | 15 | 19 | 21 | 1 |
+| All, likely | 24 | 7 | 7 | 1 | 0 |
+| 4, likely or possible | 13 | 5 | 5 | 0 | 0 |
+| 6, likely or possible | 11 | 3 | 3 | 2 | 0 |
+| All, likely or possible | 24 | 8 | 8 | 2 | 0 |
 
-- **Precision** on street recordings is 59% for "likely" (10 of 17) and 48% with "possible" (19 of 40, plus 1 unclear).
-  That is 2.3 and 7 false finds per hour. Six of the 7 "likely" mistakes are in recording 5, and their cause has not been
-  investigated.
-- **Recall** is 21 of 22 for propeller clips and 10 of 33 for labelled aircraft on the street. The street labels do not
-  separate jets from propeller planes, so the share of propeller planes missed there is unknown.
-- The propeller clips were chosen because a person could hear the plane. Faint planes will be found less often.
-- "Right" means a find fell inside a labelled stretch. Two finds can be the same aircraft.
-- All of this is from one city, Adelaide. Other places may sound different.
-- Hum, a siren, stepped music, a passing car and plain noise gave no "likely" find, but those tests are **simulated**.
+Other streets kept aside, 2.7 hours (Barcelona file 2, TUT 2017 and 2016 evaluation recordings): **no finds at all**. They
+have no aircraft labels, so this counts wrong finds only.
+
+First version against this one, on sounds neither was tuned on:
+
+| | First version | This version |
+|---|---|---|
+| Finds in 2.7 hours of other streets, likely / possible | 9 / 76 | 0 / 0 |
+| Turboprop clips found, of 52 | 50 | 49 |
+| Piston propeller clips found, of 19 | 17 | 7 |
+
+- **Small piston planes are the weak spot.** They were found by the first version but usually fail the new checks. Which
+  check, and whether the lost ones could have been located, has not been investigated.
+- On Adelaide streets, 8 of 10 finds were right (7 of 8 "likely"). That is a small sample.
+- 8 of 24 labelled aircraft were found there. The labels include jets, so the share of propeller planes missed is unknown.
+- The clips were chosen because a person could hear the plane. Faint planes will be found less often.
+- Hum, a siren, stepped music, a revving engine, a passing car and noise are also tested, but those are **simulated**.
+
+### Indoor sound (part simulated)
+
+Reproduce with `python experiments/indoor_bench.py --data DIR`. The 40 tuning clips, recorded outdoors, each inside 2 minutes
+of simulated room noise and appliance hum. These clips were used for tuning, so real rooms may do worse.
+
+| Extra noise | Planes found | Wrong finds |
+|---|---|---|
+| 0 dB | 34 of 40 | 0 |
+| 6 dB | 32 of 40 | 0 |
+| 12 dB | 22 of 40 | 0 |
+| 18 dB | 9 of 40 | 0 |
+| 24 dB | 1 of 40 | 0 |
