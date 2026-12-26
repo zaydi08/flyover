@@ -10,7 +10,7 @@ from flyover.audio import AudioError, AudioSession, Box, trace_box
 from flyover.audio import cuts as C
 from flyover.audio import spectrogram as S
 from flyover.audio.extract import find_gaps, load, probe
-from flyover.audio.measure import curve_to_event
+from flyover.audio.measure import curve_to_event, to_pass
 from flyover.audio.ripple import Ripple, find_ripples, measure
 from flyover.audio.synth import Pass, add_jet, add_pass, coloured_noise, noise_density
 from flyover.audio.tones import find_whines
@@ -458,3 +458,16 @@ def test_level_and_sliding_whines_are_not_jets():
         x = coloured_noise(n, FULL, rng, slope=0.5)
         amp = np.sqrt(2 * noise_density(x, FULL, 1500) * 10**3.0)
         assert find_whines((x + amp * np.sin(2 * np.pi * np.cumsum(f) / FULL)).astype(np.float32), FULL) == []
+
+
+def test_a_measured_plane_becomes_what_the_search_takes():
+    pytest.importorskip("flyover.everywhere")
+    t = np.linspace(0, 60, 60)
+    fall = Curve(True, None, [], t, Pass(1300, 120, 1400, 30).frequency(t), np.full(60, 1.0))
+    e = curve_to_event(fall, "jet")
+    jet, propeller = to_pass(e, "jet", "likely"), to_pass(e, "propeller", "likely")
+    assert np.exp(jet.ln_v) == pytest.approx(e.v) and np.exp(jet.ln_tau) == pytest.approx(e.d / e.v)
+    assert jet.ln_tau_sd >= 0.17 and jet.confidence == propeller.confidence
+    assert min(np.linalg.eigvalsh(p.cov).min() for p in (jet, propeller)) > 0
+    ripple = to_pass(Ripple(30.0, 12.0, 5.0), "jet", None)
+    assert ripple.ln_v is None and ripple.confidence < jet.confidence
