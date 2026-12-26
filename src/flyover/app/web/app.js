@@ -1,5 +1,5 @@
 import { $, call, clock, h, s } from './bridge.js';
-import { Spectrogram } from './spectrogram.js';
+import { LETTERS, Spectrogram } from './spectrogram.js';
 
 const STEPS = ['recording', 'hints', 'flyovers', 'result'];
 const state = { recording: null, request: null, estimate: null, result: null, place: null, states: [], stateNames: {}, hasEngine: false };
@@ -385,7 +385,7 @@ function listBoxes() {
   }
   // A trace can finish while someone is typing, so a half-typed number survives the redraw.
   const active = document.activeElement?.dataset?.cell, typed = document.activeElement?.value;
-  const free = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((c) => !names.includes(c));
+  const free = LETTERS.find((c) => !names.includes(c));
   const cell = (box, key, label, digits) => h('input', {
     type: 'number', value: box[key].toFixed(digits), step: digits ? 0.1 : 1, 'aria-label': label, 'data-cell': box.id + key,
     onfocus: () => { if (gram.selected !== box.id) choose(box); },

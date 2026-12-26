@@ -33,6 +33,8 @@ function toCanvas(gram) {
   return { ...gram, image: canvas, t1: gram.t0_s + gram.cols * gram.dt_s, f1: gram.f0_hz + gram.rows * gram.df_hz };
 }
 
+export const LETTERS = ['', '2'].flatMap((n) => [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map((c) => c + n)); // one name per plane
+
 export class Spectrogram {
   /** hooks: load(t0, t1, columns, band), changed(box), selected(id), removed(id), cut(seconds), readout(text) */
   constructor(canvas, overview, hooks) {
@@ -68,7 +70,7 @@ export class Spectrogram {
   }
 
   take(gram) {
-    this.whole = toCanvas(gram); this.detail = null;
+    this.whole = toCanvas(gram); this.detail = null; this.late = false;
     this.request++; // a part still on its way belongs to the picture before
     this.f0 = this.whole.f0_hz; this.f1 = this.whole.f1;
     this.limits[this.band] = [this.f0, this.f1];
@@ -80,12 +82,13 @@ export class Spectrogram {
     if (!this.whole || band === this.band) return;
     const mine = ++this.loading, before = this.band;
     this.band = band; this.hooks.band(band);
+    this.late = true; this.draw(); // the picture on screen is still the other band
     try {
       const gram = await this.hooks.load(null, null, 2000, band);
       if (mine !== this.loading) return;
       this.take(gram); this.show(this.t0, this.t1);
     } catch (e) {
-      if (mine === this.loading) { this.band = before; this.hooks.band(before); }
+      if (mine === this.loading) { this.band = before; this.late = false; this.hooks.band(before); this.draw(); }
       throw e;
     }
   }
@@ -142,6 +145,7 @@ export class Spectrogram {
 
   // ---- pointer and keys
   down(e) {
+    if (this.late) return;
     if (!this.whole || e.button) return;
     const p = this.point(e);
     if (p.x < LEFT) return;
@@ -226,7 +230,7 @@ export class Spectrogram {
     const mid = (box.t_start_s + box.t_end_s) / 2;
     const twin = this.boxes.find((b) => b.kind === kind && b.t_start_s < mid && mid < b.t_end_s);
     const used = new Set(this.boxes.map((b) => b.flyover));
-    box.flyover = twin?.flyover ?? [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((c) => !used.has(c)) ?? 'Z';
+    box.flyover = twin?.flyover ?? LETTERS.find((c) => !used.has(c)) ?? LETTERS.at(-1);
     this.boxes.push(box);
     this.select(box.id);
     this.hooks.changed(box);
@@ -242,6 +246,7 @@ export class Spectrogram {
   select(id) { if (this.selected !== id) { this.selected = id; this.hooks.selected(id); } this.draw(); }
 
   wheel(e) {
+    if (this.late) return;
     if (!this.whole) return;
     e.preventDefault();
     const span = this.t1 - this.t0;
@@ -288,6 +293,10 @@ export class Spectrogram {
   paint() {
     if (!this.whole || !this.w) return;
     const g = this.prepare(this.canvas), { w, height } = this, bottom = height - BOTTOM;
+    if (this.late) {
+      g.fillStyle = '#a9b8c6'; g.textAlign = 'center'; g.fillText('Loading the picture…', (LEFT + w) / 2, bottom / 2);
+      return;
+    }
     g.save();
     g.beginPath(); g.rect(LEFT, TOP, w - LEFT, bottom - TOP); g.clip();
     const place = (m) => g.drawImage(m.image, this.x(m.t0_s), this.y(m.f1), this.x(m.t1) - this.x(m.t0_s), this.y(m.f0_hz) - this.y(m.f1));

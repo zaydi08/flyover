@@ -77,7 +77,13 @@ def run_app(smoke=False, smoke_file=None):
 
 
 def run_dev(port):
+    from socketserver import ThreadingMixIn
+    from wsgiref.simple_server import WSGIServer
+
     from bottle import Bottle, abort, request, response, static_file
+
+    class Server(ThreadingMixIn, WSGIServer):  # like the app's window, a slow call must not hold up the others
+        daemon_threads = True
 
     app, bridge = Bottle(), Bridge()
 
@@ -95,7 +101,7 @@ def run_dev(port):
         return static_file(path, root=str(WEB), headers={"Cache-Control": "no-store"})
 
     print(f"Flyover on http://127.0.0.1:{port}", flush=True)
-    app.run(host="127.0.0.1", port=port, quiet=True)
+    app.run(host="127.0.0.1", port=port, quiet=True, server_class=Server)
 
 
 def use_bundled_tools():
