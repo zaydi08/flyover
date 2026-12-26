@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from test_locate import FLAT, WORLD, cases, sky
 
-from flyover.everywhere import REACH, C, Pass, Sky, _strip, closest, from_event, scatter
+from flyover.everywhere import REACH, C, Pass, Sky, _strip, closest, from_event, scatter, verdict
 from flyover.places import PlaceHint, TimeHint, distance
 from flyover.tracks import EARTH_R
 
@@ -57,3 +57,30 @@ def test_scatter_keeps_count_and_gap():
     for seed in range(20):
         s = np.sort(scatter(t, 1000.0, np.random.default_rng(seed)))
         assert len(s) == 3 and np.diff(s).min() >= 60 - 1e-9 and s[0] >= 0 and s[-1] <= 1000
+
+
+def test_a_wide_search_looks_closer_at_its_best_places():
+    nodes, lat, lon, start, events, tracks = next(cases(3, 1))
+    passes = [from_event(e) for e in events]
+    length = max(p.tca for p in passes) + 60
+    a = Sky(nodes, FLAT).find(passes, length, TimeHint(start + 60, 600), PlaceHint(WORLD, lat, lon, 90e3), 6)
+    assert distance(a.spots[0].lat, a.spots[0].lon, lat, lon) < 500
+    v = verdict(a)
+    assert v["passed"] and v["planes"] == 3 and v["radius"] < 2000
+    assert abs(sum(x.mass for x in a.spots) + a.nothing - 1) < 0.02
+
+
+def test_no_answer_when_the_planes_are_not_in_the_data():
+    nodes, lat, lon, start, events, tracks = next(cases(3, 1))
+    passes = [from_event(e) for e in events]
+    length = max(p.tca for p in passes) + 60
+    gone = nodes.take(~np.isin(nodes.track, tracks))
+    a = Sky(gone, FLAT).find(passes, length, TimeHint(start + 60, 600), PlaceHint(WORLD, lat, lon, 50e3), 20)
+    assert not verdict(a)["passed"]
+
+
+def test_stops_when_asked():
+    nodes, lat, lon, start, events, _ = next(cases(2, 1))
+    passes = [from_event(e) for e in events]
+    where = PlaceHint(WORLD, lat, lon, 50e3)
+    assert Sky(nodes, FLAT).find(passes, 900.0, TimeHint(start, 600), where, stop=lambda: True) is None
