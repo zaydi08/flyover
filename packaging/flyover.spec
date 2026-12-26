@@ -21,9 +21,11 @@ unused_modules = ("_flight", "_s3fs", "_gcsfs", "_azurefs")
 
 def needed(entry):
     path = Path(entry[0])
+    if any(u in path.name for u in unused):  # also the links to them, or the signature is invalid
+        return False
     if "pyarrow" not in path.parts:
         return True
-    return not (any(u in path.name for u in unused) or path.name.startswith(unused_modules) or "include" in path.parts)
+    return not (path.name.startswith(unused_modules) or "include" in path.parts)
 
 
 a.binaries = [e for e in a.binaries if needed(e)]

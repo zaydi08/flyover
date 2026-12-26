@@ -176,7 +176,7 @@ def estimate(request) -> dict:
         n, rows = _count(tuple(days), start, end, box)
         return {**out, "n_aircraft": n, "run_seconds": _run_seconds(rows)}
     try:
-        sizes = {d: sum(flights.archive_sizes(d)) for d in missing}
+        sizes = {d: sum(flights.source(d).values()) for d in missing}
     except OSError:
         return {**out, "download_days": [flights.day_name(d) for d in missing], "download_bytes": None}
     absent = [d for d in missing if not sizes[d]]
@@ -194,12 +194,13 @@ def _count(days, start, end, box):
 
 
 def _run_seconds(rows):
-    return None
+    """Rough. Simulated searches on a 4-core machine took 3 to 19 s for 0.1 to 4 million positions."""
+    return 5 + rows / 250_000
 
 
 def _too_long(days):
     return (
-        f"This time span touches {len(days)} days of flights, and each day is a download of 2 to 4 GB. "
+        f"This time span touches {len(days)} days of flights, and each day can be a download of 2 to 4 GB. "
         f"Narrow it to {flights.MAX_DAYS} days or fewer."
     )
 
@@ -293,7 +294,7 @@ def locate(request, flyovers, progress) -> dict:
     if missing:
         progress(0.0, "Looking up flight data")
         try:
-            absent = [d for d in missing if not flights.archive_sizes(d)]
+            absent = [d for d in missing if not flights.source(d)]
         except OSError as e:
             raise FlightError("The flight data could not be reached. Check the internet connection.") from e
         if len(absent) == len(days):
@@ -314,7 +315,7 @@ def locate(request, flyovers, progress) -> dict:
             "Planes are tracked in this area, but no propeller plane was recorded flying low during this time span. "
             "Check the time, or widen it."
             if whole.num_rows
-            else "Nobody was sharing aircraft positions for this area, so there is nothing to compare the sound with.",
+            else "No low aircraft was recorded in this area all day, so there is nothing to compare the sound with.",
             notes,
         )
     with tempfile.TemporaryDirectory() as folder:

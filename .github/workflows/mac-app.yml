@@ -34,6 +34,7 @@ jobs:
       - run: ls -lh build/ffmpeg && otool -L build/ffmpeg/ffmpeg
       - run: pyinstaller --noconfirm packaging/flyover.spec
       - run: du -sh dist/Flyover.app
+      - run: codesign --verify --deep --strict dist/Flyover.app
       - name: Open the app, walk a sample to its result, then open an audio file
         run: |
           python -c "import math, struct, wave; w = wave.open('tone.wav', 'wb'); w.setparams((1, 2, 8000, 0, 'NONE', '')); w.writeframes(b''.join(struct.pack('<h', int(9000 * math.sin(i * 0.12))) for i in range(480000)))"

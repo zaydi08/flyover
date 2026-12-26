@@ -27,8 +27,9 @@
   machine, searches of 50 km, one state and the whole contiguous US, within 30 minutes to 2 hours, took 3 to 18 s and
   under 1 GB. Wider ones are not measured yet.
 - **Each search runs in its own process**, so Cancel works at once and its memory is returned.
-- **Flight days are fetched when a search needs them**, after the button says how big the download is. An archive is
-  streamed through `flyover.ingest` and never saved; about 0.2 to 0.3 GB per day is kept in Application Support. A search
+- **Flight days are fetched when a search needs them**, after the button says how big the download is. The
+  project's own ready-made file (about 0.1 GB) is tried first. For other days the 2 to 4 GB adsb.lol archive is streamed
+  through `flyover.ingest` and never saved, which leaves 0.2 to 0.3 GB per day in Application Support. A search
   may touch at most 3 UTC days.
 - **"No flight data here" is its own answer**: outside the contiguous US, a day not published, or no low propeller plane
   recorded in the area and time span. It is never reported as weak evidence.

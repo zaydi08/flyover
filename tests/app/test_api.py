@@ -82,13 +82,13 @@ def test_no_flight_data_is_not_called_weak_evidence():
     alaska = run(request(area={"kind": "states", "states": ["AK"]}))
     assert alaska["verdict"] == "no_flight_data"
     empty = run(request(area=MAINE))
-    assert empty["verdict"] == "no_flight_data" and "Nobody" in empty["reason"]
+    assert empty["verdict"] == "no_flight_data" and "all day" in empty["reason"]
     quiet = run(request(windows=[window("2026-12-23T02:00", 1)]))
     assert quiet["verdict"] == "no_flight_data" and "widen" in quiet["reason"]
 
 
 def test_a_day_nobody_published_is_no_flight_data(monkeypatch):
-    monkeypatch.setattr(flights, "archive_sizes", lambda day: [])
+    monkeypatch.setattr(flights, "source", lambda day: {})
     late = request(windows=[window("2026-12-20T02:00", 1)])
     assert run(late)["verdict"] == "no_flight_data"
     assert "No flight data has been published" in api.estimate(late)["problem"]
@@ -163,7 +163,7 @@ def test_a_dropped_download_resumes_where_it_stopped():
         first = part == "aa" and start == 0
         return Body(parts[part][start:], 206 if start else 200, fail_at=1000 if first else None)
 
-    raw = flights.Download(date(2026, 1, 1), [len(p) for p in parts.values()], shares.append, open_url, wait=0)
+    raw = flights.Download({f"x.{k}": len(p) for k, p in parts.items()}, shares.append, open_url, wait=0)
     assert io.BufferedReader(raw, 700).read() == parts["aa"] + parts["ab"]
     assert opened == [("aa", 0), ("aa", 1000), ("ab", 0)]
     assert shares == sorted(shares) and shares[-1] == 1
@@ -174,10 +174,33 @@ def test_a_download_can_be_cancelled_and_gives_up_politely():
         raise InterruptedError
 
     with pytest.raises(InterruptedError):
-        flights.Download(date(2026, 1, 1), [10], stop, None).readinto(bytearray(4))
+        flights.Download({"x": 10}, stop).readinto(bytearray(4))
 
     def broken(url, start=0):
         raise OSError
 
     with pytest.raises(flights.FlightError, match="download stopped"):
-        flights.Download(date(2026, 1, 1), [10], lambda s: None, broken, wait=0).readinto(bytearray(4))
+        flights.Download({"x": 10}, lambda s: None, broken, wait=0).readinto(bytearray(4))
+
+
+def test_a_ready_made_day_is_preferred_and_a_damaged_one_is_not_kept(monkeypatch, tmp_path):
+    day = date(2026, 12, 23)
+    content = (DATA / "tracks/2026-12-23.parquet").read_bytes()
+    monkeypatch.setenv("FLYOVER_HOME", str(tmp_path))
+    monkeypatch.setattr(flights, "_size", lambda url: len(content))
+    monkeypatch.setattr(flights, "_open", lambda url, start=0: Body(content, 200))
+    assert list(flights.source(day)) == [flights.READY.format(day=day)]
+    flights.fetch(day, lambda share: None)
+    assert flights.day_path(day).read_bytes() == content
+
+    flights.day_path(day).unlink()
+    monkeypatch.setattr(flights, "_open", lambda url, start=0: Body(b"?" * len(content), 200))
+    with pytest.raises(flights.FlightError, match="damaged"):
+        flights.fetch(day, lambda share: None)
+    assert list(flights.day_path(day).parent.iterdir()) == []
+
+
+def test_the_archive_is_used_when_no_ready_made_day_exists(monkeypatch):
+    sizes = {"aa": 20, "ab": 5}
+    monkeypatch.setattr(flights, "_size", lambda url: sizes.get(url[-2:], 0))
+    assert list(flights.source(date(2026, 1, 2)).values()) == [20, 5]

@@ -442,7 +442,7 @@ function refreshLocate() {
   const why = sample ? 'This sample was searched in advance with its original boxes, so moving them does not change the result.'
     : !state.hasEngine ? 'The search is still being built, so this recording cannot be located yet.'
       : !state.request ? 'Finish the time and place first.' : state.estimate?.problem ? state.estimate.problem
-        : !good ? 'Box at least one flyover first.' : fetching ? `Flights for ${state.estimate.download_days.join(' and ')} come first${state.estimate.download_bytes ? `, a ${(state.estimate.download_bytes / 1e9).toFixed(1)} GB download` : ''}. About 0.2 GB per day is kept, so the next search of that day starts at once.` : '';
+        : !good ? 'Box at least one flyover first.' : fetching ? `Flights for ${state.estimate.download_days.join(' and ')} come first${state.estimate.download_bytes ? `, a ${(state.estimate.download_bytes / 1e9).toFixed(1)} GB download` : ''}. Up to 0.3 GB per day is kept, so the next search of that day starts at once.` : '';
   $('#locate').disabled = !(state.request && (sample || (state.hasEngine && good && !state.estimate?.problem)));
   $('#locate').textContent = sample ? 'Show the result' : fetching ? 'Get flights and find the spot' : 'Find the spot';
   $('#locate-why').textContent = why;

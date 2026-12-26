@@ -1,7 +1,8 @@
 """Flight days on this computer: which ones a search needs, fetching them, and cutting out the part to search.
 
-Days come from adsb.lol's free daily archives on GitHub (ODbL). An archive is read as a stream and only
-points low enough to be heard are kept, so the 2 to 4 GB download is never written to disk.
+Days come from adsb.lol's free daily archives on GitHub (ODbL). This project publishes some days already cut down
+to what can be heard, about 0.1 GB each. For any other day the 2 to 4 GB archive is read as a stream and cut down
+here, so it is never written to disk.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import gzip
 import http.client
 import io
 import os
+import shutil
 import ssl
 import sys
 import time
@@ -21,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
+READY = "https://github.com/zaydi08/flyover/releases/download/flight-days/{day}.parquet"
 ARCHIVE = "https://github.com/adsblol/globe_history_{y}/releases/download/{tag}/{tag}.tar.{part}"
 TYPES = "https://raw.githubusercontent.com/wiedehopf/tar1090-db/master/db/icao_aircraft_types2.js"
 PARTS = ("aa", "ab", "ac", "ad", "ae")
@@ -68,49 +71,54 @@ def days_between(start: datetime, end: datetime) -> list[date]:
 # ---------------------------------------------------------------- network
 
 
-def _open(url, method="GET", start=0, timeout=30):
+def _open(url, start=0, end="", timeout=30):
     context = ssl.create_default_context()
     if getattr(sys, "frozen", False):  # the packaged app has no system certificate folder to use
         import certifi
 
         context.load_verify_locations(certifi.where())
-    headers = {"User-Agent": "flyover"} | ({"Range": f"bytes={start}-"} if start else {})
-    request = urllib.request.Request(url, method=method, headers=headers)
+    headers = {"User-Agent": "flyover"} | ({"Range": f"bytes={start}-{end}"} if start or end else {})
+    request = urllib.request.Request(url, headers=headers)
     return urllib.request.urlopen(request, timeout=timeout, context=context)
 
 
-def _url(day, part):
-    return ARCHIVE.format(y=day.year, tag=f"v{day:%Y.%m.%d}-planes-readsb-prod-0", part=part)
+def _urls(day):
+    tag = f"v{day:%Y.%m.%d}-planes-readsb-prod-0"
+    return [READY.format(day=day), *(ARCHIVE.format(y=day.year, tag=tag, part=p) for p in PARTS)]
 
 
 def _size(url):
     """Bytes at this address, or 0 when there is nothing there."""
     try:
-        with _open(url, "HEAD", timeout=10) as r:
-            return int(r.headers["Content-Length"])
+        # Asks for the first bytes, because GitHub refuses HEAD requests for some files.
+        with _open(url, end="1", timeout=10) as r:
+            return int(r.headers["Content-Range"].split("/")[1])
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return 0
         raise
 
 
-def archive_sizes(day: date) -> list[int]:
-    """Size of each part of a day's archive. Empty when adsb.lol has not published that day."""
+def source(day: date) -> dict[str, int]:
+    """What to download for a day, address to size: the ready-made file, else the parts of the archive, else nothing."""
     if day not in _sizes:
-        with ThreadPoolExecutor(len(PARTS)) as pool:
-            sizes = list(pool.map(lambda p: _size(_url(day, p)), PARTS))
-        sizes = sizes[: sizes.index(0)] if 0 in sizes else sizes
-        if not sizes:
-            return []  # not remembered, because it may be published later
-        _sizes[day] = sizes
+        urls = _urls(day)
+        with ThreadPoolExecutor(len(urls)) as pool:
+            ready, *parts = pool.map(_size, urls)
+        parts = parts[: parts.index(0)] if 0 in parts else parts
+        found = {urls[0]: ready} if ready else dict(zip(urls[1:], parts, strict=False))
+        if not found:
+            return {}  # not remembered, because it may be published later
+        _sizes[day] = found
     return _sizes[day]
 
 
 class Download(io.RawIOBase):
-    """The parts of an archive as one readable stream that survives dropped connections."""
+    """Files read one after another as one stream that survives dropped connections."""
 
-    def __init__(self, day, sizes, tick, open_url=_open, wait=2.0):
-        self.day, self.sizes, self.tick, self.open_url, self.wait = day, sizes, tick, open_url, wait
+    def __init__(self, files, tick, open_url=None, wait=2.0):
+        self.urls, self.sizes = list(files), list(files.values())
+        self.tick, self.open_url, self.wait = tick, open_url or _open, wait
         self.part = self.at = self.done = 0
         self.body = None
 
@@ -127,7 +135,7 @@ class Download(io.RawIOBase):
                 continue
             try:
                 if self.body is None:
-                    self.body = self.open_url(_url(self.day, PARTS[self.part]), start=self.at)
+                    self.body = self.open_url(self.urls[self.part], start=self.at)
                     if self.at and self.body.status != 206:
                         raise OSError("the server cannot resume")
                 n = self.body.readinto(memoryview(into)[: self.sizes[self.part] - self.at])
@@ -159,31 +167,52 @@ class Download(io.RawIOBase):
 
 def fetch(day: date, tick):
     """Download one day and keep the useful part. ``tick(share)`` may raise to cancel."""
+    out = day_path(day)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    part = out.with_suffix(".part")
+    try:
+        files = source(day)
+        if not files:
+            raise FlightError(f"There is no flight data for {day_name(day)}.")
+        with io.BufferedReader(Download(files, tick), 1 << 20) as stream:
+            if READY.format(day=day) in files:
+                _save(stream, part)
+            else:
+                _cut_down(stream, day, part)
+        part.replace(out)
+    except OSError as e:
+        if isinstance(e, InterruptedError):  # cancelled
+            raise
+        raise FlightError(f"The flight data could not be fetched ({e}). Check the internet connection.") from e
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _save(stream, part):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    with open(part, "wb") as f:
+        shutil.copyfileobj(stream, f, 1 << 20)
+    try:
+        pq.read_schema(part)
+    except pa.ArrowInvalid as e:
+        raise FlightError("The flight data arrived damaged. Try again.") from e
+
+
+def _cut_down(stream, day, part):
     from .aircraft import load_types
     from .ingest import ingest
 
-    out = day_path(day)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    types, part = home() / "types.json", out.with_suffix(".part")
-    try:
-        sizes = archive_sizes(day)
-        with _open(TYPES) as r:
-            table = r.read()
-    except OSError as e:
-        raise FlightError("The flight data could not be reached. Check the internet connection.") from e
-    if not sizes:
-        raise FlightError(f"There is no flight data for {day_name(day)}.")
+    types = home() / "types.json"
+    with _open(TYPES) as r:
+        table = r.read()
     types.write_bytes(gzip.decompress(table) if table[:2] == b"\x1f\x8b" else table)
     load_types(types)  # a broken table must fail here, not over and over in every worker
-    stream = io.BufferedReader(Download(day, sizes, tick), 1 << 20)
     try:
         ingest(stream, types, terrain_path(), part, workers=max(2, min(4, (os.cpu_count() or 2) - 1)))
-        part.replace(out)
     except SystemExit as e:  # how ingest says that nothing useful was in the archive
         raise FlightError(f"The flight data for {day_name(day)} has no low aircraft over the US.") from e
-    finally:
-        stream.close()
-        part.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- the part to search
