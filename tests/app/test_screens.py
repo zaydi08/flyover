@@ -71,7 +71,10 @@ def page(browser, address):
     assert not crashes
 
 
-def sample(page, title="Five flyovers, time known to 30 minutes"):
+SIX = "Six flyovers, time known to 30 minutes"
+
+
+def sample(page, title=SIX):
     page.locator("#samples").get_by_text(title, exact=True).click()
     page.wait_for_selector("#to-flyovers:enabled")
 
@@ -79,9 +82,9 @@ def sample(page, title="Five flyovers, time known to 30 minutes"):
 def flyovers(page):
     sample(page)
     page.click("#to-flyovers")
-    page.wait_for_function("document.querySelectorAll('#boxes tbody tr').length === 2")
+    page.wait_for_function("document.querySelectorAll('#boxes tbody tr').length === 6")
     page.wait_for_function(
-        "[...document.querySelectorAll('#boxes td')].filter(e => e.textContent === 'Curve found').length === 2"
+        "[...document.querySelectorAll('#boxes td')].filter(e => e.textContent === 'Curve found').length === 6"
     )
     page.wait_for_timeout(100)
 
@@ -112,8 +115,8 @@ def test_a_file_needs_permission_first(page):
 @pytest.mark.parametrize(
     "title, heading",
     [
-        ("Five flyovers, time known to 30 minutes", "Within about"),
-        ("Three flyovers, time known to 2 hours", "Within about"),
+        (SIX, "Within about"),
+        ("Ten flyovers, time known to 2 hours", "Within about"),
         ("One flyover, time known to 2 hours", "Not enough evidence"),
     ],
 )
@@ -132,8 +135,8 @@ def test_samples_reach_a_labelled_result(page, title, heading):
 def test_draw_move_resize_and_remove_a_box(page):
     flyovers(page)
     drag(page, (500, 60), (620, 120))
-    assert rows(page).count() == 3
-    assert page.locator("#boxes tr.selected select").input_value() == "C"
+    assert rows(page).count() == 7
+    assert page.locator("#boxes tr.selected select").input_value() == "G"
     start = page.locator("#boxes tr.selected input").first
     before = float(start.input_value())
     drag(page, (560, 90), (600, 90))  # the middle moves the whole box
@@ -142,13 +145,16 @@ def test_draw_move_resize_and_remove_a_box(page):
     drag(page, (540, 60), (520, 60))  # a corner resizes it
     assert float(start.input_value()) < moved - 3
     page.locator("#gram").press("Delete")
-    assert rows(page).count() == 2
+    assert rows(page).count() == 6
 
 
 def test_a_box_over_the_same_moments_joins_that_plane(page):
     flyovers(page)
-    drag(page, (205, 200), (270, 255))
-    assert rows(page).count() == 3
+    edges = [float(x.input_value()) for x in rows(page).first.locator("input").all()[:2]]
+    width = page.locator("#gram").bounding_box()["width"]
+    left, right = (52 + t / 1073 * (width - 52) for t in edges)  # the recording is 1073 s long
+    drag(page, (left + 3, 200), (right - 3, 255))
+    assert rows(page).count() == 7
     assert page.locator("#boxes tr.selected select").input_value() == "A"
 
 
@@ -170,7 +176,7 @@ def test_marking_and_removing_a_cut(page):
     r = page.locator("#gram").bounding_box()
     page.mouse.click(r["x"] + 400, r["y"] + 100)
     assert page.locator("#cuts li").count() == 1
-    assert rows(page).count() == 2
+    assert rows(page).count() == 6
     page.locator("#cuts button").click()
     assert page.locator("#cuts li").count() == 0
 
@@ -204,7 +210,7 @@ def test_a_zone_that_no_longer_fits_is_dropped(page):
     sample(page)
     choose(page, "place-mode", "country")
     page.wait_for_selector("#zone-row:visible")
-    page.select_option("#zone", "America/Los_Angeles")
+    page.select_option("#zone", "America/New_York")
     page.wait_for_selector("#to-flyovers:enabled")
     choose(page, "place-mode", "near")
     page.wait_for_selector("#zone-row", state="hidden")
