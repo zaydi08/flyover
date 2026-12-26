@@ -447,11 +447,13 @@ function listFinds(finds) {
   if (!finds.length && state.recording.duration_s < 12) return $('#finds').replaceChildren(`This recording is ${Math.round(state.recording.duration_s)} seconds long, which is too short to measure a passing plane. Use one that keeps going while the plane comes and goes.`);
   if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed. Jets are mostly missed, because they make a rushing noise rather than a steady tone, and faint planes can be missed too. Without a tone that falls as a plane passes, Flyover cannot find the spot. If you see a line that slopes down, box it.');
   const rest = (f) => listFinds(finds.filter((x) => x !== f));
-  $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), h('ul', { className: 'chips' }, finds.map((f) => {
+  const likely = finds.filter((f) => f.confidence === 'likely');
+  const all = likely.length > 1 && h('button', { type: 'button', onclick: () => { listFinds(finds.filter((f) => !likely.includes(f))); for (const f of likely) gram.accept(f.box, f.kind ?? 'propeller', f.confidence); } }, `Add all ${likely.length} likely ones`);
+  $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), ...[all].filter(Boolean), h('ul', { className: 'chips' }, finds.map((f) => {
     const { box, kind = 'propeller' } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
     return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'}${kind === 'jet' ? ' jet' : ''} at ${clock(f.time_s)}`,
       h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { await gram.setBand(kind); gram.show(middle - half, middle + half); }) }, 'Look'),
-      h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { rest(f); await gram.setBand(kind); gram.accept(box, kind); gram.show(middle - half, middle + half); }) }, 'Add'),
+      h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { rest(f); await gram.setBand(kind); gram.accept(box, kind, f.confidence); gram.show(middle - half, middle + half); }) }, 'Add'),
       h('button', { type: 'button', className: 'plain', 'aria-label': `Dismiss the find at ${clock(f.time_s)}`, onclick: () => rest(f) }, '×'));
   })));
 }
@@ -535,7 +537,7 @@ $('#cancel').addEventListener('click', () => call('cancel'));
 // ---------------------------------------------------------------- 4. result
 
 async function showResult(r) {
-  // On real recordings the percentages have been wrong, so they show only once wrong dates were clearly beaten.
+  // On real recordings the percentages have been wrong, so they show only once chance was clearly beaten.
   const trusted = r.simulated || r.chance?.passed === true;
   const located = trusted && r.verdict === 'located', nothing = r.verdict === 'no_flight_data', first = r.spots[0];
   const area = (level) => { const a = r.regions.find((x) => x.level === level)?.area_km2; return a == null ? 'Not reached' : a < 0.1 ? 'Under 0.1 km²' : `${rough(a)} km²`; };
@@ -554,7 +556,7 @@ async function showResult(r) {
           : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
   const doubt = !trusted && r.spots.length > 0 && h('div', { className: 'warn', id: 'doubt' }, h('b', {}, 'Do not trust these places'),
     'On real recordings this search has been sure of places more than 1,000 km from the right one. ',
-    r.chance ? 'Flights from wrong dates fit this sound about as well.' : 'It cannot yet compare its answer with wrong dates, which would show a chance match.');
+    r.chance ? 'The same sounds at shuffled times fit past flights about as well.' : 'It has not compared this answer with the same sounds at shuffled times, which would show a chance match.');
   const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
   const quiet = r.silence && h('p', { id: 'silence' }, `${rough(r.silence.minutes)} minutes without a plane also counted against places where one should have been heard${r.silence.changed ? ', and that changed the first place' : ''}.`);
   const stats = h('dl', { className: 'stats' },
@@ -575,7 +577,7 @@ async function showResult(r) {
   }
   if (runs) {
     sections.push(h('section', { className: 'chance' }, h('h3', {}, 'Could this be chance?'),
-      h('p', {}, `The same search was run ${runs} times on ${r.simulated ? 'made-up skies' : 'wrong dates'}. This match scored higher than ${beaten} of them.`), chancePlot(r.chance)));
+      h('p', {}, `The search was repeated ${runs} times with the same sounds at shuffled times, when no real match is possible. This match scored higher than ${beaten} of them.`), chancePlot(r.chance)));
   }
   if (r.evidence?.length) {
     sections.push(h('section', {}, h('h3', {}, trusted ? 'Matched aircraft' : 'Aircraft that could fit'),

@@ -339,6 +339,34 @@ def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     assert page.locator("#finds li").count() == 0 and rows(page).count() == 1
 
 
+def test_all_likely_finds_can_be_added_at_once(page, tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    path = tmp_path / "quiet.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(2 * 8000 * 120))
+    finds = [
+        {
+            "time_s": t,
+            "confidence": c,
+            "box": {"t_start_s": t - 10, "t_end_s": t + 10, "f_low_hz": 90, "f_high_hz": 140},
+        }
+        for t, c in ((20, "likely"), (50, "possible"), (90, "likely"))
+    ]
+    page.route("**/api/suggest", lambda r: r.fulfill(json={"ok": True, "finds": finds}))
+    page.check("#permission")
+    page.evaluate("path => window.flyoverDrop(path)", str(path))
+    page.fill("#date", "2026-12-23")
+    page.fill("#time", "15:00")
+    page.fill("#place", "Phoenix, AZ")
+    page.locator("#place-list li").first.click()
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.click("#to-flyovers")
+    page.get_by_text("Add all 2 likely ones").click()
+    assert page.locator("#finds li").count() == 1 and rows(page).count() == 2
+
+
 def test_a_box_that_cannot_be_used_keeps_the_search_off(page, tmp_path):
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")

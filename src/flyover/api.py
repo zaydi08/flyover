@@ -22,8 +22,10 @@ from .flights import FlightError
 # "More likely than not" is a plain-language choice. A single flyover has nothing to cross-check it, so it must
 # be nearly certain: of 24 simulated ones, a wrong spot reached 91% once (docs/decisions-app.md).
 LOCATED = {1: 0.95, 2: 0.5, 3: 0.5}
-UNCHECKED = "This answer has not been compared with wrong dates, so a chance match cannot be ruled out."
-CHANCE = "Flights from wrong dates fit the sound about as well, so this could be a chance match."
+UNCHECKED = (
+    "This answer has not been compared with the same sounds at shuffled times, so a chance match cannot be ruled out."
+)
+CHANCE = "The same sounds at shuffled times fit past flights about as well, so this could be a chance match."
 NEAR = 1000.0  # m
 MARGIN_KM = 25.0  # flights kept around the area, enough for the whole audible part of a pass
 MAX_FLYOVERS = 3  # the most M0 tests, and each extra one makes the search much bigger
@@ -304,7 +306,7 @@ def locate(request, flyovers, progress, simulated=False) -> dict:
 
 
 def hold_back(result) -> dict:
-    """Never call a real recording located unless wrong dates fit it clearly worse.
+    """Never call a real recording located unless the same sounds at shuffled times fit clearly worse.
 
     On real recordings the probability alone was wrong: 97% for a spot 1,376 km away (docs/decisions-app.md).
     The search reports the comparison as ``chance``: score, wrong_date_scores and passed.
