@@ -65,3 +65,25 @@
 
 The first July runs used up to 8 GB in one search and ran out of memory. The search now stores single-precision
 tiles and applies hints in chunks. The 17 recordings finished before the change gave the same ranks and areas after it.
+
+## Fast search for two or more flyovers
+
+`patches.py` replaced the pair search that M0 ran. All numbers here are from simulated recordings on real tracks
+from 23 and 24 December 2026, not from the test days.
+
+- **Compare the plane with the curve, not with a straight pass.** At each track node the arrival time and pitch
+  follow from the published position and velocity, so the measured curve can be looked up directly. A turning plane
+  is matched as it flew. The straight-pass fit gave those passes such wide error bars that almost every aircraft fitted.
+- **Listener patches.** One node and one flyover pin the listener to a small patch of (start time, place), stored
+  with how fast the fit worsens in each direction. Two flyovers agree only where patches meet, which is a table
+  lookup. Two patches give more equations than unknowns, so most false pairs fail before any curve is drawn.
+- **Time slabs.** Start times are searched ten minutes at a time, on all cores. Memory depends on one slab, not on the
+  window.
+- **Hints first.** The place and time hints now limit which flights are loaded and searched.
+- **The old search dropped candidates silently** at 4 million rows. That happened in 3 of 80 December recordings
+  over the US at +-6 h. The new one has no such limit.
+- **Not a proof.** The limits in `patches.search` can lose the truth. In 80 recordings, at +-6 h over the whole US, the
+  true spot came first in 77 with the new search and 73 with the old one; one recording the old search solved was lost.
+- **Rejected:** ranking spots by population, which would hide rural users; and stopping early on the approximate
+  score, which often ranks the true spot far down.
+- **Ideas left to test:** matching mains hum to grid-frequency records to fix the clock, and pitch limits by aircraft type.

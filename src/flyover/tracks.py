@@ -83,10 +83,23 @@ def _resample(tr, t, lat, lon, z, gs, trk, step, max_gap):
     return out, who
 
 
-def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP) -> Nodes:
+def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP, times=None, box=None) -> Nodes:
+    """Read flight days. To keep memory small, pass what the search needs:
+
+    times: (first, last) in seconds since epoch0. box: (south, north, west, east) in degrees.
+    """
+    want = pc.field("cls").isin(list(classes))
+    if times is not None:
+        lo, hi = (int((x + epoch0) * 100) for x in times)
+        want &= (pc.field("t") >= lo) & (pc.field("t") <= hi)
+    if box is not None:
+        s, n, w, e = (int(x * 1e5) for x in box)
+        want &= (pc.field("lat") >= s) & (pc.field("lat") <= n) & (pc.field("lon") >= w) & (pc.field("lon") <= e)
     parts, icaos, types, base = [], [], [], 0
     for path in paths:
-        tab = pq.read_table(path, filters=pc.field("cls").isin(list(classes)))
+        tab = pq.read_table(path, filters=want)
+        if not len(tab):
+            continue
         icao = tab["icao"].combine_chunks()
         typ, cls = tab["type"].combine_chunks(), tab["cls"].combine_chunks()
         code = icao.indices.to_numpy()
@@ -107,6 +120,8 @@ def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP) -> Nodes:
         icaos.append(np.array(icao.take(first).to_pylist()))
         types.append(np.array(typ.take(first).to_pylist()))
         base += len(first)
+    if not parts:
+        raise ValueError("no aircraft in the flight data for this time and place")
     o = np.concatenate([p[0] for p in parts])
     o = o[:, :].T
     speed = np.hypot(o[4], o[5])

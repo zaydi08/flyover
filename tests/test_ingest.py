@@ -1,10 +1,14 @@
 import json
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
 
 from flyover.aircraft import classify
 from flyover.ingest import GEOID_CONUS_M, drop_jumps, parse_trace
 from flyover.terrain import Terrain
+from flyover.tracks import load_nodes
 
 TYPES = {"C172": ["CESSNA 172", "L1P", "L"], "R44": ["R-44", "H1P", "L"], "B738": ["737", "L2J", "M"],
          "PC12": ["PC-12", "L1T", "L"], "GLID": ["Glider", "L0-", "-"]}  # fmt: skip
@@ -45,3 +49,32 @@ def test_position_jump_is_dropped_but_a_moved_track_is_kept():
     assert list(np.flatnonzero(~drop_jumps(t, lat, np.zeros(12)))) == [3]
     lat = np.r_[np.full(3, 40.0), np.full(9, 45.0)]
     assert drop_jumps(t, lat, np.zeros(12))[-1]
+
+
+def test_loading_only_the_hinted_time_and_place(tmp_path):
+    n = 400
+    t = np.arange(n) * 5
+    pq.write_table(
+        pa.table(
+            {
+                "icao": pa.array(["a"] * n + ["b"] * n).dictionary_encode(),
+                "type": pa.array(["C172"] * 2 * n).dictionary_encode(),
+                "cls": pa.array(["P"] * 2 * n).dictionary_encode(),
+                "t": np.r_[t, t].astype("int64") * 100,
+                "lat": np.repeat([4000000, 3000000], n),
+                "lon": np.tile(np.round((-90 + t * 60 / 85000) * 1e5).astype("int32"), 2),
+                "z": np.full(2 * n, 1000, "int16"),
+                "gs": np.full(2 * n, 600, "int16"),
+                "trk": np.full(2 * n, 900, "int16"),
+            }
+        ),
+        tmp_path / "day.parquet",
+    )
+    every = load_nodes([tmp_path / "day.parquet"], 0.0)
+    some = load_nodes([tmp_path / "day.parquet"], 0.0, times=(500, 1000), box=(39, 41, -91, -88))
+    assert set(some.icao) == {"a"}
+    want = (every.t >= 500) & (every.t < 1000) & (every.track == 0)
+    assert np.array_equal(some.t, every.t[want])
+    assert np.allclose(some.lon, every.lon[want])
+    with pytest.raises(ValueError, match="no aircraft"):
+        load_nodes([tmp_path / "day.parquet"], 0.0, box=(10, 11, -91, -88))
