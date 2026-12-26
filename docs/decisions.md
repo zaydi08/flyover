@@ -70,8 +70,8 @@ tiles and applies hints in chunks. The 17 recordings finished before the change 
 
 ## Fast search for two or more flyovers
 
-`patches.py` replaced the pair search that M0 ran. All numbers here are from simulated recordings on real tracks
-from 23 and 24 December 2026, not from the test days.
+`patches.py` replaced the pair search that M0 ran. Unless marked, numbers here are from simulated recordings on
+real tracks from 23 and 24 December 2026, not from the test days.
 
 - **Compare the plane with the curve, not with a straight pass.** At each track node the arrival time and pitch
   follow from the published position and velocity, so the measured curve can be looked up directly. A turning plane
@@ -97,6 +97,18 @@ from 23 and 24 December 2026, not from the test days.
   over the US at +-6 h. The new one has no such limit.
 - **Not a proof.** The limits in `patches.search` can lose the truth. In 80 recordings, at +-6 h over the whole US, the
   true spot came first in 77 with the new search and 73 with the old one; one recording the old search solved was lost.
+- **Check on the July test days**, run after the method was fixed: 40 recordings per flyover count, except that 3 of
+  the three-flyover ones were unfinished in both, so 117 in all. True spot first, old search against new:
+
+  | Flyovers | Hints | Old | New |
+  |---|---|---|---|
+  | 2 | Whole US, +-6 h | 32 of 40 | 35 of 40 |
+  | 2 | Whole US, +-30 min | 36 of 40 | 35 of 40 |
+  | 2 | 50 km | 38 or 39 of 40 | 37 of 40 |
+  | 3 | Every hint | 35 to 37 of 37 | 37 of 37 |
+
+  The 90% region held the truth equally often. The published M0 table is still the old search's: seeds 40 to 99 and the
+  runs with missing planes were not repeated.
 - **Rejected:** ranking spots by population, which would hide rural users; and stopping early on the approximate
   score, which often ranks the true spot far down.
 - **Ideas left to test:** matching mains hum to grid-frequency records to fix the clock, and pitch limits by aircraft type.
