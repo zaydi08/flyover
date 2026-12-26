@@ -1,0 +1,61 @@
+name: mac app
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["src/flyover/app/**", "packaging/**", "src/flyover/audio/**", "src/flyover/*", "tests/data/**", ".github/workflows/mac-app.yml", "pyproject.toml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[app]" "pyinstaller>=6.10" pillow
+      - uses: actions/cache@v4
+        id: terrain
+        with:
+          path: build/dem_conus.npz
+          key: terrain-${{ hashFiles('experiments/fetch.py') }}
+      - if: steps.terrain.outputs.cache-hit != 'true'
+        run: pip install rasterio && python packaging/build_terrain.py build/dem_conus.npz
+      - uses: actions/cache@v4
+        id: ffmpeg
+        with:
+          path: build/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/build_ffmpeg.sh') }}
+      - if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: FFMPEG_FLAGS="--extra-cflags=-mmacosx-version-min=13.0 --extra-ldflags=-mmacosx-version-min=13.0" packaging/build_ffmpeg.sh build/ffmpeg
+      - run: ls -lh build/ffmpeg && otool -L build/ffmpeg/ffmpeg
+      - run: pyinstaller --noconfirm packaging/flyover.spec
+      - run: du -sh dist/Flyover.app
+      - run: codesign --verify --deep --strict dist/Flyover.app
+      - name: Open the app, walk a sample to its result, then open an audio file
+        run: |
+          python -c "import math, struct, wave; w = wave.open('tone.wav', 'wb'); w.setparams((1, 2, 8000, 0, 'NONE', '')); w.writeframes(b''.join(struct.pack('<h', int(9000 * math.sin(i * 0.12))) for i in range(480000)))"
+          afconvert -f m4af -d aac tone.wav tone.m4a
+          FLYOVER_SMOKE_MAP=map.jpg FLYOVER_SMOKE_HOLD=35 dist/Flyover.app/Contents/MacOS/Flyover --smoke "$PWD/tone.m4a" > smoke.txt & app=$!
+          sleep 30; screencapture -x window.png || echo "no screenshot"
+          wait $app && ok=0 || ok=1
+          cat smoke.txt; exit $ok
+      - name: Run one real search inside the packaged app, twice, because the first run compiles it
+        run: |
+          mkdir -p home && cp -r tests/data/tracks home/
+          for i in 1 2; do FLYOVER_HOME="$PWD/home" dist/Flyover.app/Contents/MacOS/Flyover --search tests/data/search.json; done
+      # A small copy in the log, so the look of a build can be checked without downloading it.
+      - run: test ! -f window.png || (sips -Z 1300 -s format jpeg -s formatOptions 45 window.png --out small.jpg >/dev/null; echo "JPEG $(base64 -i small.jpg)")
+      # GitHub's Macs cannot show WebGL in a window, so the map is blank in window.png. This is what it drew.
+      - run: echo "MAP $(base64 -i map.jpg)"
+      - run: ditto -c -k --keepParent dist/Flyover.app Flyover-mac.zip && ls -lh Flyover-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flyover-mac
+          path: |
+            Flyover-mac.zip
+            window.png
+            map.jpg
