@@ -230,3 +230,12 @@ def test_a_box_is_judged_by_the_same_fit_as_the_search():
     assert api.usable(short) is False and api.usable([]) is False
     with pytest.raises(flights.FlightError):
         run(request(), [{**SAVED["flyovers"][0], "points": short}])
+
+
+def test_a_jet_is_judged_by_its_ripple():
+    times = np.arange(0, 60, 1.0)
+    ripple = [[t, 1000 * np.sqrt(1 + ((t - 30) / 15) ** 2), 5] for t in times]
+    assert api.usable(ripple, "jet") is True
+    assert api.usable(ripple[:20], "jet") is False  # it stops before the closest point
+    with pytest.raises(flights.FlightError, match="jet"):
+        api.pick_flyovers([{"flyover": "A", "kind": "jet", "points": ripple}], [], True)

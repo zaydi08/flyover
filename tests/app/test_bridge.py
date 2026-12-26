@@ -135,7 +135,7 @@ def test_a_traced_box_the_search_cannot_use_says_so(monkeypatch, fits):
             return {"id": "a", "ok": True, "points": [{"t_s": 1, "f_hz": 90, "sigma_hz": 1}], "warnings": []}
 
     engine = Engine(None)
-    engine.usable = lambda points: fits
+    engine.usable = lambda points, kind: fits
     monkeypatch.setattr(module, "load_engine", lambda: engine)
     b = Bridge()
     b._session = Session()

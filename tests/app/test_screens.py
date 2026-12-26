@@ -424,7 +424,7 @@ def test_jets_have_their_own_picture_and_boxes(page, tmp_path):
     def picture(route):
         band = json.loads(route.request.post_data)[3]
         asked.append(band)
-        low, high = {"propeller": (20, 1000), "jet": (1000, 5000)}[band]
+        low, high = {"propeller": (20, 1000), "jet": (200, 3500)}[band]
         route.fulfill(json={"ok": True, **gram, "f0_hz": low, "df_hz": (high - low) / 20})
 
     def traced(route):
@@ -450,7 +450,7 @@ def test_jets_have_their_own_picture_and_boxes(page, tmp_path):
     page.wait_for_selector("#to-flyovers:enabled")
     page.click("#to-flyovers")
     drag(page, (200, 60), (500, 120))
-    assert "Likely jet at" in page.locator("#finds li").inner_text()
+    assert "Likely, probably a jet, at" in page.locator("#finds li").inner_text()
     page.locator("#finds li").get_by_text("Add").click()
     page.wait_for_function("document.querySelectorAll('#boxes tbody tr').length === 2")
     assert page.locator("input[name=band][value=jet]").is_checked() and asked[-1] == "jet"

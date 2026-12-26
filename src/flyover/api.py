@@ -239,21 +239,25 @@ def _each_second(t, f, s):
     return t, f, s
 
 
-def _event(t, f, s):
-    """The measured flyover, or None if the curve can't tell how far away the plane was."""
+def _event(points, kind):
+    """The measured flyover, or None if the curve can't tell how far away the plane was.
+
+    A jet gives a Ripple, with the closest time and distance / speed, and no speed or distance of its own.
+    """
     from .audio.extract import AudioError
     from .audio.measure import curve_to_event
     from .audio.trace import Curve
 
+    t, f, s = _each_second(*np.array(points, float).T)
     try:
-        return curve_to_event(Curve(True, times=t, freqs=f, sigmas=s))
+        return curve_to_event(Curve(True, times=t, freqs=f, sigmas=s), kind)
     except AudioError:
         return None
 
 
-def usable(points) -> bool:
+def usable(points, kind="propeller") -> bool:
     """Whether the search could use this traced curve, so that a box can be refused as soon as it is drawn."""
-    return bool(points) and _event(*_each_second(*np.array(points, float).T)) is not None
+    return bool(points) and _event(points, kind) is not None
 
 
 def pick_flyovers(flyovers, cuts, unedited):
@@ -261,12 +265,14 @@ def pick_flyovers(flyovers, cuts, unedited):
     best, failed, notes = {}, {}, []
     cuts = [] if unedited else sorted(cuts)
     for box in flyovers:
-        letter = box["flyover"]
-        t, f, s = _each_second(*np.array(box["points"], float).T)
+        letter, t = box["flyover"], [p[0] for p in box["points"]]
+        if box.get("kind") == "jet":
+            failed.setdefault(letter, "it was found as a jet, which this search cannot use yet")
+            continue
         if any(t[0] < c < t[-1] for c in cuts):
             failed.setdefault(letter, "it has a cut inside it")
             continue
-        event = _event(t, f, s)
+        event = _event(box["points"], "propeller")
         if event is None:
             failed.setdefault(letter, "its curve is too short or too faint to measure")
             continue

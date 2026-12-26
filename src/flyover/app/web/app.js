@@ -345,9 +345,13 @@ function listStates() {
 
 // ---------------------------------------------------------------- 3. flyovers
 
+const HOW = {
+  propeller: 'Drag around a line that slopes down from left to right. That fall in pitch is a plane passing.',
+  jet: 'A jet leaves bands that sink, turn and climb again, like a U. Drag across the whole U. Only where the box starts and ends matters.',
+};
 const gram = new Spectrogram($('#gram'), $('#overview'), {
   load: (t0, t1, columns, band) => call('spectrogram', t0, t1, columns, band),
-  band: (band) => { pick('band', band); $('#fmax').value = '0'; $('#fmax-row').hidden = band === 'jet'; },
+  band: (band) => { pick('band', band); $('#how').textContent = HOW[band]; $('#fmax').value = '0'; $('#fmax-row').hidden = band === 'jet'; },
   sharper: () => !state.recording?.sample,
   changed: attempt(async (box) => { stale(); listBoxes(); await trace(box); }),
   selected: () => listBoxes(),
@@ -451,7 +455,7 @@ function listFinds(finds) {
   const all = likely.length > 1 && h('button', { type: 'button', onclick: () => { listFinds(finds.filter((f) => !likely.includes(f))); for (const f of likely) gram.accept(f.box, f.kind ?? 'propeller', f.confidence); } }, `Add all ${likely.length} likely ones`);
   $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), ...[all].filter(Boolean), h('ul', { className: 'chips' }, finds.map((f) => {
     const { box, kind = 'propeller' } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
-    return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'}${kind === 'jet' ? ' jet' : ''} at ${clock(f.time_s)}`,
+    return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'}${kind === 'jet' ? ', probably a jet,' : ''} at ${clock(f.time_s)}`,
       h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { await gram.setBand(kind); gram.show(middle - half, middle + half); }) }, 'Look'),
       h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { rest(f); await gram.setBand(kind); gram.accept(box, kind, f.confidence); gram.show(middle - half, middle + half); }) }, 'Add'),
       h('button', { type: 'button', className: 'plain', 'aria-label': `Dismiss the find at ${clock(f.time_s)}`, onclick: () => rest(f) }, '×'));

@@ -63,7 +63,7 @@ def load_audio():
     return AudioSession
 
 
-BANDS = {"propeller": (20, 1000), "jet": (1000, 5000)}  # Hz, as in web/spectrogram.js
+BANDS = {"propeller": (20, 1000), "jet": (200, 3500)}  # Hz, as in web/spectrogram.js
 TOO_WEAK = "Can't be used: this line is too short or too faint to measure. Box a longer, clearer one."
 
 
@@ -79,7 +79,7 @@ def load_engine():
 def hears_jets(session):
     """Whether the sound was loaded finely enough to show the pitches where jets are heard."""
     rate = getattr(getattr(session, "recording", None), "rate", 0)
-    return rate * 0.45 > 2 * BANDS["jet"][0]
+    return rate * 0.45 >= BANDS["jet"][1]
 
 
 def finished(result):
@@ -235,7 +235,7 @@ class Bridge:
             result = self._need_session().trace(box)
             points = [[p["t_s"], p["f_hz"], p["sigma_hz"]] for p in result["points"]]
             engine = load_engine()
-            if result["ok"] and engine and not engine.usable(points):
+            if result["ok"] and engine and not engine.usable(points, result.get("kind", "propeller")):
                 result |= {"ok": False, "error": TOO_WEAK}
             return {"trace": {**result, "points": points}}
         middle = (box["f_low_hz"] + box["f_high_hz"]) / 2
