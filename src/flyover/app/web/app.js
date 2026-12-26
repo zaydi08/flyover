@@ -444,7 +444,7 @@ function listFinds(finds, handled = false) {
     const { box, kind = 'propeller' } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
     return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'}${kind === 'jet' ? ', probably a jet,' : ''} at ${clock(f.time_s)}`,
       h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { await gram.setBand(kind); gram.show(middle - half, middle + half); }) }, 'Look'),
-      h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { rest(f); await gram.setBand(kind); gram.accept(box, kind, f.confidence); gram.show(middle - half, middle + half); }) }, 'Add'),
+      h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { rest(f); gram.accept(box, kind, f.confidence); await gram.setBand(kind); gram.show(middle - half, middle + half); }) }, 'Add'),
       h('button', { type: 'button', className: 'plain', 'aria-label': `Dismiss the find at ${clock(f.time_s)}`, onclick: () => rest(f) }, '×'));
   })));
 }
