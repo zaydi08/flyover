@@ -199,8 +199,11 @@ First version against this one, on sounds neither was tuned on:
 | Turboprop clips found, of 52 | 50 | 49 |
 | Piston propeller clips found, of 19 | 17 | 7 |
 
-- **Small piston planes are the weak spot.** They were found by the first version but usually fail the new checks. Which
-  check, and whether the lost ones could have been located, has not been investigated.
+- **Small piston planes are the weak spot.** They were found by the first version but usually fail the new checks. Ten of
+  the 19 were examined afterwards (listed in `detect_viewed_clips.csv`, so they no longer count as unseen). Five of them
+  fail. Three of those five are a twin-engine DA42 whose 1-minute clip ends while the plane is still passing. There the
+  first version had joined two different tones into one curve, so it was right that a plane was there but had measured
+  nothing real. The other two are a curve cut too short to give a distance, and one buried in steady tones.
 - On Adelaide streets, 8 of 10 finds were right (7 of 8 "likely"). That is a small sample.
 - 8 of 24 labelled aircraft were found there. The labels include jets, so the share of propeller planes missed is unknown.
 - The clips were chosen because a person could hear the plane. Faint planes will be found less often.
