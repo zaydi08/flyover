@@ -100,8 +100,9 @@ class AudioSession:
     def find_flyovers(self) -> list[dict]:
         """Planes found without help. Slower than the rest, so call it in the background.
 
-        Show every one for the user to accept, never send them straight to the search: on real
-        street recordings 7 of 17 "likely" ones were wrong.
+        Show every one for the user to accept, never send them straight to the search. An empty
+        list does not mean there is no plane: about two thirds of small piston planes that a person
+        could hear were missed, so keep the hand-drawn box within reach.
         """
         from .detect import find_flyovers  # loads the compiler, so not before it is needed
 

@@ -334,6 +334,20 @@ def test_ignores_noise_hum_sirens_cars_and_music():
         assert not [f for f in found if f.confidence == "likely"], name
 
 
+def test_ignores_an_engine_that_speeds_up_and_slows_down():
+    from flyover.audio.detect import find_flyovers
+
+    n = RATE * 180
+    t = np.arange(n) / RATE
+    x = coloured_noise(n, RATE, np.random.default_rng(17))
+    level = np.sqrt(2 * noise_density(x, RATE, 100) * 10**2)
+    # Revs climb by a third over 10 s, then settle again: the falling half looks like a pass.
+    turns = np.cumsum(60 * (1 + 0.33 * np.exp(-(((t - 90) / 9) ** 2)))) / RATE
+    loud = np.exp(-(((t - 90) / 25) ** 2))
+    engine = sum(np.sin(2 * np.pi * k * turns) for k in (1, 2, 3, 4))
+    assert find_flyovers((x + level * loud * engine).astype(np.float32), RATE) == []
+
+
 def test_very_short_recordings_do_not_crash():
     from flyover.audio.detect import find_flyovers
 
