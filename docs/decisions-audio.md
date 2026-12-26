@@ -261,7 +261,7 @@ CC BY 4.0), compared with adsb.lol tracks. The detector was built while looking 
 - At about half the sites almost nothing was found although jets passed. The cause is mostly **loud background**: between 200 and 600 Hz it
   was about 10 dB louder there, so a jet stood out by 2 to 4 dB instead of 9 to 17. Within 3 km, 27 of 41 jets were found where the
   background was below -37 dB and the jet's height was over half its slant distance, and 1 of 24 where it was louder. Jets low
-  on the horizon were also rarely found (0 of 17 within 3 km). These levels only mean something for the recorder used here.
+  on the horizon were rarely found too (0 of 17 within 3 km), but 16 of those were also at a loud place, so that part is less sure. These levels only mean something for the recorder used here.
 - Distance / speed is within 28% (one sigma) and the closest time within 4 s.
 - False finds: on three Adelaide streets (AeroSonicDB, tuning side), 26 of 29 finds fell in time labelled as aircraft, which was 12 to
   21% of the hour. Two hours of a Barcelona street gave 11 finds, the strongest scoring 5.0; it has no aircraft labels.
