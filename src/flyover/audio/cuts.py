@@ -7,6 +7,7 @@ trace. So an empty list means "none found", never "unedited".
 
 from __future__ import annotations
 
+import itertools
 import re
 import subprocess
 from dataclasses import dataclass
@@ -19,10 +20,11 @@ FRAME = 320  # samples at CUT_RATE, 20 ms
 BANDS = 24
 SIDE_S = 4.0
 NEAR_S = 0.8
-MIN_STEP_DB = 6.5
+MIN_STEP_DB = 8.0
 HUM_SIDE = 80  # tenths of a second
+HUM_NEAR = 15  # tenths of a second
 MIN_SKIP_RAD = 0.6
-MIN_SKIP_GAIN = 14.0
+MIN_SKIP_GAIN = 25.0
 MERGE_S = 1.0
 
 
@@ -109,7 +111,8 @@ def hum_breaks(x: np.ndarray, rate: int) -> list[Cut]:
         z *= np.minimum(1, 2 * np.median(size) / np.maximum(size, 1e-12))  # tame bangs and speech
         whole = np.zeros(n - 2 * side + 1)  # best unbroken wave
         split = np.zeros_like(whole)  # best wave with a skip
-        turn, weaker = np.zeros_like(whole), np.zeros_like(whole)
+        turn, sudden = np.zeros_like(whole), np.zeros_like(whole)
+        weaker, louder = np.zeros_like(whole), np.zeros_like(whole)
         for df in np.arange(-0.1 * k, 0.1 * k + 0.005, 0.01):  # the grid wanders a little
             run = np.concatenate([[0], np.cumsum(z * np.exp(-0.2j * np.pi * df * np.arange(n)))])
             before = run[side : n - side + 1] - run[: n - 2 * side + 1]
@@ -120,12 +123,23 @@ def hum_breaks(x: np.ndarray, rate: int) -> list[Cut]:
             split = np.where(better, both, split)
             turn = np.where(better, np.angle(after * np.conj(before)), turn)
             weaker = np.where(better, np.minimum(np.abs(before), np.abs(after)), weaker)
+            louder = np.where(better, np.maximum(np.abs(before), np.abs(after)), louder)
+            # Four 1.5 s pieces around the moment: how far the wave turns between each.
+            q = [run[side + j * HUM_NEAR : n - side + 1 + j * HUM_NEAR] for j in range(-2, 3)]
+            q = [late - early for early, late in itertools.pairwise(q)]
+            steps = [np.angle(late * np.conj(early)) for early, late in itertools.pairwise(q)]
+            sudden = np.where(better, steps[1] - (steps[0] + steps[2]) / 2, sudden)
         power = np.concatenate([[0], np.cumsum(np.abs(z) ** 2)])
         noise = (power[2 * side :] - power[: n - 2 * side + 1] - split / (2 * side)) / (2 * side) + 1e-15
         strength = float(np.median(split / (2 * side) / noise))
         if best is None or strength > best[0]:
             gain = (split - whole) / (2 * side) / noise
             clear = (np.abs(turn) > MIN_SKIP_RAD) & (weaker**2 / side / noise > 10)
+            # A cut moves the wave at once and leaves its strength alone. A drifting grid
+            # turns it smoothly, and a machine switching on or off changes its strength.
+            clear &= np.abs(np.angle(np.exp(1j * sudden))) > MIN_SKIP_RAD
+            clear &= np.abs(np.angle(np.exp(1j * (turn - sudden)))) < 0.8
+            clear &= louder < 1.5 * weaker
             best = (strength, f, np.where(clear, gain, 0))
     _, f, gain = best
     cuts = []

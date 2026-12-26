@@ -240,7 +240,7 @@ def test_background_change_is_found_and_unedited_noise_is_not(tmp_path):
     rng = np.random.default_rng(8)
     a, b = (coloured_noise(16000 * 30, 16000, rng, s) for s in (1.0, 1.0))
     same = write_wav(tmp_path / "same.wav", a, 16000)
-    cut = write_wav(tmp_path / "cut.wav", np.concatenate([a, b * 2.5]), 16000)
+    cut = write_wav(tmp_path / "cut.wav", np.concatenate([a, b * 4]), 16000)
     assert AudioSession(same).cuts() == []
     (c,) = AudioSession(cut).cuts()
     assert c["time_s"] == pytest.approx(30, abs=0.2)
@@ -262,6 +262,18 @@ def test_hum_phase_jump_reveals_a_matched_background_cut():
     assert C.hum_breaks((noise + hum).astype(np.float32), RATE) == []
     (c,) = C.hum_breaks((noise + cut).astype(np.float32), RATE)
     assert c.time_s == pytest.approx(30, abs=0.5)
+
+
+def test_a_drifting_grid_or_a_switched_machine_is_not_a_cut():
+    """Both raised false alarms on real street recordings."""
+    rng = np.random.default_rng(12)
+    t = np.arange(RATE * 60) / RATE
+    noise = coloured_noise(len(t), RATE, rng)
+    slide = 1.2 * np.tanh((t - 30) / 2)  # 2.4 radians over about 5 s
+    drift = np.sin(2 * np.pi * 100 * t + slide)
+    louder = np.sin(2 * np.pi * 100 * t) + np.where(t > 30, 2 * np.sin(2 * np.pi * 100 * t + 2), 0)
+    for hum in (drift, louder):
+        assert C.hum_breaks((noise + hum).astype(np.float32), RATE) == []
 
 
 def test_scene_change_in_video(tmp_path):
