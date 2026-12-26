@@ -1,0 +1,223 @@
+"""Drive the real screens in a browser. Skipped where Playwright isn't installed.
+
+FLYOVER_CHROMIUM can point at a browser to use instead of Playwright's own.
+"""
+
+import os
+import socket
+import subprocess
+import sys
+import urllib.request
+
+import pytest
+
+playwright = pytest.importorskip("playwright.sync_api")
+
+
+@pytest.fixture(scope="module")
+def address():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = subprocess.Popen([sys.executable, "-m", "flyover.app", "--dev", str(port)], stdout=subprocess.PIPE)
+    server.stdout.readline()
+    for _ in range(50):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/").close()
+            break
+        except OSError:
+            import time
+
+            time.sleep(0.1)
+    yield f"http://127.0.0.1:{port}/"
+    server.terminate()
+    server.wait()
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with playwright.sync_playwright() as p:
+        b = p.chromium.launch(
+            executable_path=os.environ.get("FLYOVER_CHROMIUM"), args=["--use-gl=swiftshader", "--ignore-gpu-blocklist"]
+        )
+        yield b
+        b.close()
+
+
+@pytest.fixture
+def page(browser, address):
+    page = browser.new_page(viewport={"width": 1240, "height": 790})
+    page.set_default_timeout(4000)
+    # No internet in tests: this also checks that the bundled outlines stand in for the street map.
+    page.route("https://**", lambda route: route.abort())
+    crashes = []
+    page.on("pageerror", lambda e: crashes.append(str(e)))
+    page.goto(address)
+    page.wait_for_selector("#samples button")
+    yield page
+    page.close()
+    assert not crashes
+
+
+def sample(page, title="Two flyovers, time known to 30 minutes"):
+    page.locator("#samples").get_by_text(title, exact=True).click()
+    page.wait_for_selector("#to-flyovers:enabled")
+
+
+def flyovers(page):
+    sample(page)
+    page.click("#to-flyovers")
+    page.wait_for_function("document.querySelectorAll('#boxes tbody tr').length === 2")
+    page.wait_for_function(
+        "[...document.querySelectorAll('#boxes td')].filter(e => e.textContent === 'Curve found').length === 2"
+    )
+    page.wait_for_timeout(100)
+
+
+def drag(page, a, b):
+    r = page.locator("#gram").bounding_box()
+    page.mouse.move(r["x"] + a[0], r["y"] + a[1])
+    page.mouse.down()
+    page.mouse.move(r["x"] + (a[0] + b[0]) / 2, r["y"] + (a[1] + b[1]) / 2)
+    page.mouse.move(r["x"] + b[0], r["y"] + b[1])
+    page.mouse.up()
+
+
+def choose(page, name, value):
+    page.check(f"input[name={name}][value='{value}']")
+
+
+def rows(page):
+    return page.locator("#boxes tbody tr")
+
+
+def test_a_file_needs_permission_first(page):
+    assert page.locator("#choose").is_disabled()
+    page.check("#permission")
+    assert page.locator("#choose").is_enabled()
+
+
+@pytest.mark.parametrize(
+    "title, heading",
+    [
+        ("Two flyovers, time known to 30 minutes", "Most likely"),
+        ("Three flyovers, time known to 2 hours", "Most likely"),
+        ("Two flyovers, time known to 2 hours", "Not enough evidence"),
+    ],
+)
+def test_samples_reach_a_labelled_result(page, title, heading):
+    sample(page, title)
+    page.click("#to-flyovers")
+    page.click("#locate")
+    page.wait_for_selector(".pin")
+    assert page.locator("#findings h2").inner_text().startswith(heading)
+    assert page.locator("#findings .tag").inner_text() == "Simulated"
+    assert page.locator("#sample-note").is_visible()
+    choose(page, "region", "0.5")
+    page.locator(".pin.first").click(force=True)
+
+
+def test_draw_move_resize_and_remove_a_box(page):
+    flyovers(page)
+    drag(page, (500, 60), (620, 120))
+    assert rows(page).count() == 3
+    assert page.locator("#boxes tr.selected select").input_value() == "C"
+    start = page.locator("#boxes tr.selected input").first
+    before = float(start.input_value())
+    drag(page, (560, 90), (600, 90))  # the middle moves the whole box
+    moved = float(start.input_value())
+    assert moved > before + 5
+    drag(page, (540, 60), (520, 60))  # a corner resizes it
+    assert float(start.input_value()) < moved - 3
+    page.locator("#gram").press("Delete")
+    assert rows(page).count() == 2
+
+
+def test_a_box_over_the_same_moments_joins_that_plane(page):
+    flyovers(page)
+    drag(page, (205, 200), (270, 255))
+    assert rows(page).count() == 3
+    assert page.locator("#boxes tr.selected select").input_value() == "A"
+
+
+def test_typing_box_edges_and_a_bad_box(page):
+    flyovers(page)
+    first = rows(page).first.locator("input")
+    first.nth(0).fill("20")
+    first.nth(0).press("Tab")
+    first.nth(1).fill("30")
+    first.nth(1).press("Tab")
+    page.wait_for_selector("#boxes .bad")
+    assert "No falling tone" in page.locator("#boxes .bad").inner_text()
+
+
+def test_marking_and_removing_a_cut(page):
+    flyovers(page)
+    page.click("#add-cut")
+    r = page.locator("#gram").bounding_box()
+    page.mouse.click(r["x"] + 400, r["y"] + 100)
+    assert page.locator("#cuts li").count() == 1
+    assert rows(page).count() == 2
+    page.locator("#cuts button").click()
+    assert page.locator("#cuts li").count() == 0
+
+
+def test_zoom_and_pan_stay_inside_the_recording(page):
+    flyovers(page)
+    for _ in range(12):
+        page.click("#zoom-in")
+    r = page.locator("#gram").bounding_box()
+    page.mouse.move(r["x"] + 400, r["y"] + 100)
+    page.mouse.wheel(5000, 0)
+    page.wait_for_timeout(100)
+    assert page.locator("#readout").is_visible()
+    page.click("#zoom-fit")
+
+
+def test_a_wide_area_asks_for_the_time_zone(page):
+    sample(page)
+    choose(page, "place-mode", "country")
+    page.wait_for_selector("#zone-row:visible")
+    assert page.locator("#to-flyovers").is_disabled()
+    page.select_option("#zone", "each")
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.select_option("#zone", "UTC")
+    page.wait_for_selector("#to-flyovers:enabled")
+    choose(page, "place-mode", "unknown")
+    page.wait_for_function("document.querySelector('#size-area').textContent === 'Everywhere covered'")
+
+
+def test_a_zone_that_no_longer_fits_is_dropped(page):
+    sample(page)
+    choose(page, "place-mode", "country")
+    page.wait_for_selector("#zone-row:visible")
+    page.select_option("#zone", "America/Los_Angeles")
+    page.wait_for_selector("#to-flyovers:enabled")
+    choose(page, "place-mode", "near")
+    page.wait_for_selector("#zone-row", state="hidden")
+    page.wait_for_selector("#to-flyovers:enabled")
+
+
+def test_place_search_by_keyboard(page):
+    sample(page)
+    page.fill("#place", "springfield, il")
+    page.wait_for_selector("#place-list li")
+    page.press("#place", "Enter")
+    assert page.input_value("#place") == "Springfield, IL"
+    page.wait_for_selector("#to-flyovers:enabled")
+    assert "Springfield, IL" in page.locator("#sum-hints").inner_text()
+
+
+def test_states_can_be_added_and_removed(page):
+    sample(page)
+    choose(page, "place-mode", "state")
+    page.select_option("#state", "IL")
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.get_by_role("button", name="Remove Illinois").click()
+    page.wait_for_selector("#to-flyovers:disabled")
+
+
+def test_a_future_date_is_explained_next_to_the_field(page):
+    sample(page)
+    page.fill("#date", "2099-01-01")
+    page.wait_for_function("document.querySelector('[data-error~=date]').textContent.includes('future')")

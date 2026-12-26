@@ -1,0 +1,33 @@
+name: mac app
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ["src/flyover/app/**", "packaging/**", ".github/workflows/mac-app.yml", "pyproject.toml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # The screens need only pywebview. Add the engine's packages here once the app calls it.
+      - run: pip install "pywebview>=6.2" "pyinstaller>=6.10" pillow
+      - run: pyinstaller --noconfirm packaging/flyover.spec
+      - run: du -sh dist/Flyover.app
+      - name: Open the app and walk a sample to its result
+        run: |
+          (sleep 25; screencapture -x window.png) &
+          dist/Flyover.app/Contents/MacOS/Flyover --smoke
+      - run: ditto -c -k --keepParent dist/Flyover.app Flyover-mac.zip && ls -lh Flyover-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Flyover-mac
+          path: |
+            Flyover-mac.zip
+            window.png

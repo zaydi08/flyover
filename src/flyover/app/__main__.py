@@ -1,0 +1,102 @@
+"""Open the Flyover window.
+
+python -m flyover.app                 the desktop app
+python -m flyover.app --dev [port]    the same screens in a browser on this computer
+python -m flyover.app --smoke         open the window, check the page works, and quit
+"""
+
+import json
+import logging
+import mimetypes
+import sys
+
+from .bridge import EXTENSIONS, WEB, Bridge
+
+mimetypes.add_type("text/javascript", ".mjs")  # some Windows registries lack it
+
+
+def run_app(smoke=False):
+    import webview
+
+    bridge = Bridge(pick_file=lambda: pick())
+    window = webview.create_window(
+        "Flyover", str(WEB / "index.html"), js_api=bridge, width=1240, height=820, min_size=(960, 640)
+    )
+
+    def pick():
+        kinds = (f"Video or audio ({';'.join('*.' + e for e in EXTENSIONS)})",)
+        found = window.create_file_dialog(webview.FileDialog.OPEN, file_types=kinds)
+        return found[0] if found else None
+
+    def on_drop(event):
+        files = event["dataTransfer"].get("files") or []
+        path = files[0].get("pywebviewFullPath") if files else None
+        if path:
+            window.evaluate_js(f"window.flyoverDrop({json.dumps(path)})")
+
+    def on_loaded():
+        from webview.dom import DOMEventHandler
+
+        window.dom.document.events.dragover += DOMEventHandler(lambda e: None, True, True)
+        window.dom.document.events.drop += DOMEventHandler(on_drop, True, True)
+
+    outcome = {}
+
+    def check():
+        """Walk the sample to its result inside the real window."""
+        done = window.events.loaded.wait(30)
+        report = {"loaded": done}
+
+        def finish(value):
+            report["page"] = value
+            answered.set()
+
+        import threading
+
+        answered = threading.Event()
+        window.evaluate_js("window.flyoverSmoke()", finish)
+        answered.wait(60)
+        outcome.update(report)
+        window.destroy()
+
+    window.events.loaded += on_loaded
+    webview.start(check if smoke else None)
+    if smoke:
+        print(json.dumps(outcome))
+        page = outcome.get("page") or {}
+        sys.exit(0 if isinstance(page, dict) and page.get("ok") else 1)
+
+
+def run_dev(port):
+    from bottle import Bottle, abort, request, response, static_file
+
+    app, bridge = Bottle(), Bridge()
+
+    @app.post("/api/<name>")
+    def call(name):
+        # Only this page may call in: other websites cannot send this header here.
+        if name.startswith("_") or not hasattr(Bridge, name) or request.get_header("X-Flyover") != "1":
+            abort(404)
+        response.content_type = "application/json"
+        return json.dumps(getattr(bridge, name)(*json.loads(request.body.read())))
+
+    @app.get("/")
+    @app.get("/<path:path>")
+    def page(path="index.html"):
+        return static_file(path, root=str(WEB), headers={"Cache-Control": "no-store"})
+
+    print(f"Flyover on http://127.0.0.1:{port}", flush=True)
+    app.run(host="127.0.0.1", port=port, quiet=True)
+
+
+def main():
+    logging.basicConfig(level=logging.WARNING)
+    args = sys.argv[1:]
+    if args[:1] == ["--dev"]:
+        run_dev(int(args[1]) if len(args) > 1 else 8765)
+    else:
+        run_app(smoke="--smoke" in args)
+
+
+if __name__ == "__main__":
+    main()
