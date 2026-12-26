@@ -8,7 +8,10 @@ python -m flyover.app --smoke         open the window, check the page works, and
 import json
 import logging
 import mimetypes
+import os
 import sys
+import threading
+import time
 
 from .bridge import EXTENSIONS, WEB, Bridge
 
@@ -51,12 +54,11 @@ def run_app(smoke=False):
             report["page"] = value
             answered.set()
 
-        import threading
-
         answered = threading.Event()
         window.evaluate_js("window.flyoverSmoke()", finish)
         answered.wait(60)
         outcome.update(report)
+        time.sleep(float(os.environ.get("FLYOVER_SMOKE_HOLD", 0)))  # leaves time for a screenshot
         window.destroy()
 
     window.events.loaded += on_loaded

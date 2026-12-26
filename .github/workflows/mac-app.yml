@@ -22,8 +22,12 @@ jobs:
       - run: du -sh dist/Flyover.app
       - name: Open the app and walk a sample to its result
         run: |
-          (sleep 25; screencapture -x window.png) &
-          dist/Flyover.app/Contents/MacOS/Flyover --smoke
+          FLYOVER_SMOKE_HOLD=25 dist/Flyover.app/Contents/MacOS/Flyover --smoke > smoke.txt & app=$!
+          sleep 22; screencapture -x window.png || echo "no screenshot"
+          wait $app && ok=0 || ok=1
+          cat smoke.txt; exit $ok
+      # A small copy in the log, so the look of a build can be checked without downloading it.
+      - run: test ! -f window.png || (sips -Z 1300 -s format jpeg -s formatOptions 45 window.png --out small.jpg >/dev/null; echo "JPEG $(base64 -i small.jpg)")
       - run: ditto -c -k --keepParent dist/Flyover.app Flyover-mac.zip && ls -lh Flyover-mac.zip
       - uses: actions/upload-artifact@v4
         with:
