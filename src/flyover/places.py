@@ -49,13 +49,19 @@ def distance(lat, lon, lat0, lon0):
 
 @dataclass
 class TimeHint:
-    """Start time near `centre`, give or take `half` seconds: a bell curve cut off at the edges."""
+    """Start time near `centre`, give or take `half` seconds: a bell curve cut off at the edges.
+
+    With flat=True every moment in the window is equally likely, for "sometime that day" and upload dates.
+    """
 
     centre: float
     half: float
+    flat: bool = False
 
     def ln(self, start):
         x = (np.asarray(start) - self.centre) / self.half
+        if self.flat:
+            return np.where(np.abs(x) <= 1, -np.log(2 * self.half), -np.inf)
         # a normal with sd half/2, cut at +-2 sd (which holds 0.9545)
         return np.where(np.abs(x) <= 1, -2 * x * x - np.log(self.half / 2 * np.sqrt(2 * np.pi) * 0.954500), -np.inf)
 
