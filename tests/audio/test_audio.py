@@ -399,14 +399,20 @@ def test_level_bands_and_sweeps_are_not_jets():
 
 
 def test_audible_shrinks_with_noise_and_admits_silence(tmp_path):
-    x = coloured_noise(FULL * 180, FULL, np.random.default_rng(25))
-    x[FULL * 60 : FULL * 120] *= 4  # 12 dB louder
-    x[FULL * 150 :] = 0
+    x = coloured_noise(FULL * 1200, FULL, np.random.default_rng(25))
+    x[FULL * 700 : FULL * 1000] *= 4  # 12 dB louder
+    x[FULL * 1190 :] = 0
     got = AudioSession(write_wav(tmp_path / "a.wav", x, FULL)).audible()
-    assert got["dt_s"] == 5 and len(got["jet"]) == len(got["propeller"]) == 36
+    assert got["dt_s"] == 5 and len(got["jet"]) == len(got["propeller"]) == 240
     for kind in ("jet", "propeller"):
-        assert got[kind][18] / got[kind][3] == pytest.approx(0.25, rel=0.15)
+        assert got[kind][170] / got[kind][40] == pytest.approx(0.25, rel=0.15)
         assert got[kind][-1] is None
+
+
+def test_a_passing_jet_does_not_hide_itself(tmp_path):
+    p, x = quiet_with_jet(np.random.default_rng(27), level_db=15.0)
+    got = AudioSession(write_wav(tmp_path / "a.wav", x, FULL)).audible()["jet"]
+    assert got[int(p.tca / 5)] > 0.6 * got[3]
 
 
 def test_loading_at_the_higher_rate_keeps_low_tones_in_time(tmp_path):
