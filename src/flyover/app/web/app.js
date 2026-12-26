@@ -546,7 +546,7 @@ async function showResult(r) {
           : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
   const doubt = !trusted && r.spots.length > 0 && h('div', { className: 'warn', id: 'doubt' }, h('b', {}, 'Do not trust these places'),
     `They only show where the sound could fit. ${r.reason ?? ''}`);
-  const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
+  const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), /at the edge/.test(w) && h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
   const quiet = r.silence && h('p', { id: 'silence' }, `Silence counted too. In the ${rough(r.silence.minutes)} minutes that could be judged, a place lost ground for each plane that should have been heard there but was not.`);
   const stats = h('dl', { className: 'stats' },
     h('div', {}, h('dt', {}, '50% region'), h('dd', {}, area(0.5))), h('div', {}, h('dt', {}, '90% region'), h('dd', {}, area(0.9))));
