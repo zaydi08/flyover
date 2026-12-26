@@ -12,6 +12,7 @@ import subprocess
 import sys
 import urllib.request
 import wave
+from pathlib import Path
 
 import pytest
 
@@ -23,7 +24,12 @@ def address():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = subprocess.Popen([sys.executable, "-m", "flyover.app", "--dev", str(port)], stdout=subprocess.PIPE)
+    # The saved flights cover one hour around Phoenix on 23 December 2026, so nothing is downloaded.
+    server = subprocess.Popen(
+        [sys.executable, "-m", "flyover.app", "--dev", str(port)],
+        stdout=subprocess.PIPE,
+        env={**os.environ, "FLYOVER_HOME": str(Path(__file__).parents[1] / "data")},
+    )
     server.stdout.readline()
     for _ in range(50):
         try:
@@ -106,7 +112,7 @@ def test_a_file_needs_permission_first(page):
     [
         ("Two flyovers, time known to 30 minutes", "Most likely"),
         ("Three flyovers, time known to 2 hours", "Most likely"),
-        ("Two flyovers, time known to 2 hours", "Not enough evidence"),
+        ("One flyover, time known to 2 hours", "Not enough evidence"),
     ],
 )
 def test_samples_reach_a_labelled_result(page, title, heading):
@@ -147,9 +153,10 @@ def test_a_box_over_the_same_moments_joins_that_plane(page):
 def test_typing_box_edges_and_a_bad_box(page):
     flyovers(page)
     first = rows(page).first.locator("input")
+    first.nth(0).click()  # selects the box, which redraws the table
     first.nth(0).fill("20")
     first.nth(0).press("Tab")
-    first.nth(1).fill("30")
+    first.nth(1).fill("24")
     first.nth(1).press("Tab")
     page.wait_for_selector("#boxes .bad")
     assert "No falling tone" in page.locator("#boxes .bad").inner_text()
@@ -229,7 +236,7 @@ def test_a_future_date_is_explained_next_to_the_field(page):
 
 def test_the_self_test_sees_heat_on_the_map(page):
     report = page.evaluate("window.flyoverSmoke()")
-    assert report["ok"], report
+    assert report["ok"], report["map"]
     assert report["map"]["errors"] == []
 
 
@@ -260,12 +267,58 @@ def test_a_real_file_opens_and_offers_a_forecast(page, tmp_path):
         w.setparams((1, 2, 8000, 0, "NONE", ""))
         w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 0.12))) for i in range(8000 * 30)))
     report = page.evaluate("path => window.flyoverSmoke(path)", str(path))
-    assert report["ok"], report
+    assert report["ok"], report["map"]
     assert report["file"]["seconds"] == pytest.approx(30, abs=0.1)
-    page.fill("#date", "2026-06-14")
+    page.fill("#date", "2026-12-23")
     page.fill("#time", "15:00")
-    page.fill("#place", "Dayton, OH")
+    page.fill("#place", "Phoenix, AZ")
     page.locator("#place-list li").first.click()
     page.wait_for_selector("#to-flyovers:enabled")
     page.click("#to-flyovers")
     assert page.locator("#locate").is_disabled()  # nothing is boxed, so there is nothing to search
+
+
+ANSWER = {
+    "simulated": False, "cell_m": 500, "cells": [], "spread": 1, "spots": [], "evidence": [], "chance": None,
+    "edge_warnings": [], "regions": [],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "verdict, heading",
+    [("no_flight_data", "No flight data here"), ("not_enough_evidence", "Not enough evidence")],
+)
+def test_missing_data_and_weak_evidence_read_differently(page, verdict, heading):
+    sample(page)
+    page.click("#to-flyovers")
+    result = {**ANSWER, "verdict": verdict, "reason": "Because."}
+    page.route("**/api/locate", lambda r: r.fulfill(json={"ok": True, "state": "done", "result": result}))
+    page.click("#locate")
+    page.wait_for_selector("#findings h2")
+    assert page.locator("#findings h2").inner_text() == heading
+    assert page.locator("#findings .tag").inner_text() == "Unproven"
+
+
+def test_suggested_planes_wait_for_a_yes(page, tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    path = tmp_path / "quiet.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(2 * 8000 * 60))
+    edges = {"t_start_s": 10, "t_end_s": 40, "f_low_hz": 90, "f_high_hz": 140}
+    finds = [{"time_s": 25, "confidence": c, "box": edges} for c in ("likely", "possible")]
+    page.route("**/api/suggest", lambda r: r.fulfill(json={"ok": True, "finds": finds}))
+    page.check("#permission")
+    page.evaluate("path => window.flyoverDrop(path)", str(path))
+    page.fill("#date", "2026-12-23")
+    page.fill("#time", "15:00")
+    page.fill("#place", "Phoenix, AZ")
+    page.locator("#place-list li").first.click()
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.click("#to-flyovers")
+    assert page.locator("#finds li").count() == 2 and rows(page).count() == 0
+    page.locator("#finds li").first.get_by_text("Add").click()
+    assert page.locator("#finds li").count() == 1 and rows(page).count() == 1
+    page.locator("#finds li button").last.click()
+    assert page.locator("#finds li").count() == 0 and rows(page).count() == 1

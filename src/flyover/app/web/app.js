@@ -2,7 +2,7 @@ import { $, call, clock, h, s } from './bridge.js';
 import { Spectrogram } from './spectrogram.js';
 
 const STEPS = ['recording', 'hints', 'flyovers', 'result'];
-const state = { recording: null, request: null, result: null, place: null, states: [], stateNames: {}, hasEngine: false };
+const state = { recording: null, request: null, estimate: null, result: null, place: null, states: [], stateNames: {}, hasEngine: false };
 let maps = {}, FlyoverMap;
 
 const number = (x, digits = 0) => x.toLocaleString('en-US', { maximumFractionDigits: digits });
@@ -69,6 +69,7 @@ async function opened(answer) {
   fillHints(answer);
   gram.boxes = answer.boxes ?? [];
   gram.cuts = [];
+  listFinds(null);
   $('#unedited').value = r.sample ? 'yes' : '';
   $('#fmax').value = '0';
   listBoxes(); listCuts();
@@ -76,6 +77,7 @@ async function opened(answer) {
   await check();
   await gram.open();
   await Promise.all(gram.boxes.map(trace));
+  if (!r.sample) suggestPlanes(r);
   // Looking for cuts can take a while, so it must not hold up the picture.
   const { cuts } = await call('cuts');
   if (state.recording !== r) return;
@@ -232,19 +234,28 @@ function sizes(answer) {
     e.textContent = value ?? missing;
     e.classList.toggle('unknown', value == null && missing !== '–');
   };
-  if (!answer) { for (const id of ['area', 'hours', 'aircraft', 'run']) put(id); $('#saving').textContent = $('#outlook').textContent = ''; return; }
+  state.estimate = answer?.estimate ?? null;
+  $('#data-problem').textContent = state.estimate?.problem ?? '';
+  if (!answer) { for (const id of ['area', 'hours', 'aircraft', 'run', 'data']) put(id); $('#saving').textContent = $('#outlook').textContent = ''; return; }
   const { request, estimate, saving } = answer, minutes = request.hours * 60;
   put('area', request.area.area_km2 && `${number(request.area.area_km2)} km²`, 'Everywhere covered');
   put('hours', minutes < 60 ? `${rough(minutes)} min` : `${rough(request.hours)} h`);
-  const pending = 'Known once the search is built';
+  const pending = !state.hasEngine ? 'Known once the search is built' : estimate?.problem ? '–' : 'Known once flights are downloaded';
   put('aircraft', estimate?.n_aircraft != null ? `${number(estimate.n_aircraft)}${estimate.simulated ? ' simulated' : ''}` : null, pending);
   const run = estimate?.run_seconds;
   put('run', state.recording?.sample ? 'Already searched' : run != null ? (run < 90 ? `about ${Math.ceil(run)} s` : `about ${Math.ceil(run / 60)} min`) : null, pending);
+  put('data', state.recording?.sample ? 'Included' : !estimate || estimate.problem ? null : download(estimate) ?? 'On this computer');
   const tip = saving && saving.factor >= 3 && (saving.detail === 'time'
     ? `Knowing the exact start time would shrink this search the most, about ${number(saving.factor)} times.`
     : `Knowing the place to within 50 km would shrink this search the most, about ${number(saving.factor)} times.`);
   $('#saving').textContent = [...request.warnings, tip].filter(Boolean).join(' ');
   $('#outlook').textContent = forecast(answer.outlook);
+}
+
+/** What still has to be fetched, or null when the days are already here. */
+function download(estimate) {
+  if (!estimate?.download_days?.length) return null;
+  return estimate.download_bytes == null ? 'Needs the internet' : `${(estimate.download_bytes / 1e9).toFixed(1)} GB to download`;
 }
 
 /** The tested verdicts in one sentence, such as "one flyover is usually not enough, two are sometimes enough". */
@@ -347,6 +358,7 @@ async function trace(box) {
   gram.draw(); listBoxes();
 }
 
+let redrawing = false;
 function listBoxes() {
   const names = [...new Set(gram.boxes.map((b) => b.flyover))].sort();
   $('#sum-flyovers').textContent = names.length ? `${names.length} boxed` : '';
@@ -354,12 +366,18 @@ function listBoxes() {
   if (!gram.boxes.length) {
     return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. Two or more flyovers narrow the spot far better than one.'));
   }
-  const active = document.activeElement?.dataset?.cell;
+  // A trace can finish while someone is typing, so a half-typed number survives the redraw.
+  const active = document.activeElement?.dataset?.cell, typed = document.activeElement?.value;
   const free = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((c) => !names.includes(c));
   const cell = (box, key, label, digits) => h('input', {
     type: 'number', value: box[key].toFixed(digits), step: digits ? 0.1 : 1, 'aria-label': label, 'data-cell': box.id + key,
     onfocus: () => { if (gram.selected !== box.id) gram.select(box.id); },
-    onchange: (e) => { if (Number.isFinite(e.target.valueAsNumber)) { box[key] = e.target.valueAsNumber; gram.tidy(box); gram.draw(); gram.hooks.changed(box); } },
+    onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); },
+    onblur: (e) => {
+      const value = e.target.valueAsNumber;
+      if (redrawing || !Number.isFinite(value) || value.toFixed(digits) === box[key].toFixed(digits)) return;
+      box[key] = value; gram.tidy(box); gram.draw(); gram.hooks.changed(box);
+    },
   });
   const rows = [...gram.boxes].sort((a, b) => a.t_start_s - b.t_start_s).map((box) => {
     const t = gram.traces[box.id];
@@ -371,9 +389,32 @@ function listBoxes() {
       h('td', { className: t && !t.ok ? 'bad' : '' }, !t ? 'Tracing…' : t.ok ? (t.warnings?.[0] ?? 'Curve found') : t.error),
       h('td', {}, h('button', { type: 'button', className: 'plain', onclick: () => gram.remove(box.id) }, 'Remove')));
   });
+  redrawing = true;
   $('#boxes').replaceChildren(h('table', {},
     h('thead', {}, h('tr', {}, ...['Plane', 'Seconds', 'Pitch, Hz', 'Curve', ''].map((t) => h('th', { scope: 'col' }, t)))), h('tbody', {}, rows)));
-  if (active) $(`[data-cell="${active}"]`)?.focus();
+  redrawing = false;
+  const again = active && $(`[data-cell="${active}"]`);
+  if (again) { again.value = typed; again.focus(); }
+}
+
+/** Finds are often wrong, so each waits for the person and none is searched on its own. */
+async function suggestPlanes(recording) {
+  $('#finds').textContent = 'Listening for planes…';
+  let finds = [];
+  try { ({ finds } = await call('suggest')); } catch { /* boxing by hand still works */ }
+  if (state.recording === recording) listFinds(finds);
+}
+function listFinds(finds) {
+  if (!finds) return $('#finds').replaceChildren();
+  if (!finds.length) return $('#finds').replaceChildren('No plane was found automatically. Faint planes are often missed, so look for a line that slopes down and box it.');
+  const rest = (f) => listFinds(finds.filter((x) => x !== f));
+  $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), h('ul', { className: 'chips' }, finds.map((f) => {
+    const { box } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
+    return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'} at ${clock(f.time_s)}`,
+      h('button', { type: 'button', className: 'plain', onclick: () => gram.show(middle - half, middle + half) }, 'Look'),
+      h('button', { type: 'button', className: 'plain', onclick: () => { gram.accept(box); gram.show(middle - half, middle + half); rest(f); } }, 'Add'),
+      h('button', { type: 'button', className: 'plain', 'aria-label': `Dismiss the find at ${clock(f.time_s)}`, onclick: () => rest(f) }, '×'));
+  })));
 }
 
 function listCuts() {
@@ -396,11 +437,13 @@ $('#fmax').addEventListener('change', (e) => gram.setTop(Number(e.target.value))
 
 function refreshLocate() {
   const sample = state.recording?.sample, good = gram.boxes.filter((b) => gram.traces[b.id]?.ok).length;
+  const fetching = !sample && download(state.estimate);
   const why = sample ? 'This sample was searched in advance with its original boxes, so moving them does not change the result.'
     : !state.hasEngine ? 'The search is still being built, so this recording cannot be located yet.'
-      : !state.request ? 'Finish the time and place first.' : !good ? 'Box at least one flyover first.' : '';
-  $('#locate').disabled = !(state.request && (sample || (state.hasEngine && good)));
-  $('#locate').textContent = sample ? 'Show the result' : 'Find the spot';
+      : !state.request ? 'Finish the time and place first.' : state.estimate?.problem ? state.estimate.problem
+        : !good ? 'Box at least one flyover first.' : fetching ? `Flights for ${state.estimate.download_days.join(' and ')} come first${state.estimate.download_bytes ? `, a ${(state.estimate.download_bytes / 1e9).toFixed(1)} GB download` : ''}. About 0.2 GB per day is kept, so the next search of that day starts at once.` : '';
+  $('#locate').disabled = !(state.request && (sample || (state.hasEngine && good && !state.estimate?.problem)));
+  $('#locate').textContent = sample ? 'Show the result' : fetching ? 'Download flights and find the spot' : 'Find the spot';
   $('#locate-why').textContent = why;
 }
 
@@ -414,6 +457,7 @@ const locate = attempt(async () => {
   try {
     while (job.state === 'running') {
       $('#busy progress').value = job.progress;
+      $('#stage').textContent = job.stage ?? 'Searching past flights';
       await pause(250);
       job = await call('progress');
     }
@@ -431,24 +475,25 @@ $('#cancel').addEventListener('click', () => call('cancel'));
 // ---------------------------------------------------------------- 4. result
 
 async function showResult(r) {
-  const located = r.verdict === 'located', first = r.spots[0];
-  const area = (level) => { const a = r.regions.find((x) => x.level === level)?.area_km2; return a == null ? 'Not reached' : `${rough(a)} km²`; };
+  const located = r.verdict === 'located', nothing = r.verdict === 'no_flight_data', first = r.spots[0];
+  const area = (level) => { const a = r.regions.find((x) => x.level === level)?.area_km2; return a == null ? 'Not reached' : a < 0.1 ? 'Under 0.1 km²' : `${rough(a)} km²`; };
   const beaten = r.chance?.wrong_date_scores?.filter((x) => x < r.chance.score).length, runs = r.chance?.wrong_date_scores?.length;
-  $('#sum-result').textContent = located ? `Near ${first.near.label}` : 'Not enough evidence';
+  $('#sum-result').textContent = located ? `Near ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence';
   pick('region', '1');
 
   const verdict = h('div', { className: 'verdict' },
-    r.simulated && h('span', { className: 'tag' }, 'Simulated'),
-    h('h2', {}, located ? `Most likely ${first.near.km} km from ${first.near.label}` : 'Not enough evidence'),
+    h('span', { className: 'tag' }, r.simulated ? 'Simulated' : 'Unproven'),
+    h('h2', {}, located ? `Most likely ${first.near.km} km from ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence'),
     h('p', {}, located
       ? `Spot 1 is ${percent(first.probability)} likely${r.spots.length > 1 ? `, and ${r.spots.length - 1} other spot${r.spots.length > 2 ? 's' : ''} also fit` : ''}.`
-      : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
+      : nothing ? `${r.reason} This says nothing about whether the sound could be matched.`
+        : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
   const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
   const stats = h('dl', { className: 'stats' },
     h('div', {}, h('dt', {}, '50% region'), h('dd', {}, area(0.5))), h('div', {}, h('dt', {}, '90% region'), h('dd', {}, area(0.9))));
-  const sections = [verdict, ...warnings, h('section', {}, stats,
+  const sections = [verdict, ...warnings, !nothing && h('section', {}, stats,
     r.spread >= 0.05 && h('p', {}, `There is a ${percent(r.spread)} chance it is somewhere else in the area entirely.`),
-    h('p', {}, r.simulated ? 'These figures come from a simulation and say nothing about accuracy on real recordings.' : 'These percentages have not been checked against real recordings yet.'))];
+    h('p', {}, r.simulated ? 'These figures come from a simulation and say nothing about accuracy on real recordings.' : 'This search has only been tested on simulated recordings. Treat the spot as a lead to check, not an answer.'))].filter(Boolean);
 
   if (r.spots.length) {
     const most = Math.max(...r.spots.map((x) => x.probability));
@@ -502,7 +547,7 @@ function chancePlot({ score, wrong_date_scores: wrong }) {
 function planeCard(e) {
   const m = e.measured ?? {}, p = e.predicted;
   const row = (label, key, show) => h('tr', {}, h('th', { scope: 'row' }, label), h('td', {}, m[key] == null ? '–' : show(m[key])), p && h('td', {}, show(p[key])));
-  const title = e.matched ? `${e.flyover_id}: ${[e.callsign, e.icao && `(${e.icao})`].filter(Boolean).join(' ')}` : `${e.flyover_id}: no aircraft in the flight data fits`;
+  const title = e.matched ? `${e.flyover_id}: ${e.callsign ?? `aircraft ${e.icao}`}` : `${e.flyover_id}: no aircraft in the flight data fits`;
   return h('div', { className: 'plane' },
     h('div', {}, h('b', {}, title), e.matched && h('div', {}, h('small', {}, [e.type, e.altitude_m != null && `${number(e.altitude_m)} m up`].filter(Boolean).join(', ')))),
     e.measured_curve && curvePlot(e.measured_curve, e.predicted_curve),
@@ -554,7 +599,7 @@ window.flyoverSmoke = async (path) => {
     await new Promise((resolve) => { if (view.map.loaded()) resolve(); else { view.map.once('idle', resolve); setTimeout(resolve, 15000); } });
     const drawn = await view.inspect(), pins = document.querySelectorAll('.pin').length;
     const report = {
-      ok: !$('#result').hidden && $('#notice').hidden && pins > 0 && !!gram.whole && drawn.colors > 10,
+      ok: !$('#result').hidden && $('#notice').hidden && pins > 0 && !!gram.whole && drawn.colors > 2, // an answer known to 100 m is one dark square on a plain map
       heading: $('#findings h2')?.textContent, pins, streetMap: view.street, map: drawn,
     };
     if (path) { // then open a real file, which needs the audio tools

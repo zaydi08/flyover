@@ -3,6 +3,7 @@
 python -m flyover.app                 the desktop app
 python -m flyover.app --dev [port]    the same screens in a browser on this computer
 python -m flyover.app --smoke [file]  open the window, walk a sample (and a file) through, and quit
+python -m flyover.app --search FILE   run one saved search without a window, print the answer, and quit
 """
 
 import base64
@@ -103,13 +104,31 @@ def use_bundled_tools():
         tool = Path(getattr(sys, "_MEIPASS", "")) / "bin" / name
         if getattr(sys, "frozen", False) and tool.is_file():
             os.environ.setdefault(f"FLYOVER_{name.upper()}", str(tool))
+    if getattr(sys, "frozen", False):  # keeps the compiled search between runs; the app itself is read-only
+        from flyover.flights import home
+
+        os.environ.setdefault("NUMBA_CACHE_DIR", str(home() / "compiled"))
+
+
+def run_search(path):
+    """Check that the search works in this build. FLYOVER_HOME says where the flight days are."""
+    from flyover import api
+
+    saved = json.loads(Path(path).read_text("utf-8"))
+    began = time.time()
+    result = api.locate(saved["request"], saved["flyovers"], lambda *_: None)
+    seconds = round(time.time() - began, 1)
+    print(json.dumps({"verdict": result["verdict"], "spots": result["spots"], "seconds": seconds}))
+    sys.exit(0 if result["verdict"] == "located" else 1)
 
 
 def main():
     use_bundled_tools()
     logging.basicConfig(level=logging.WARNING)
     args = sys.argv[1:]
-    if args[:1] == ["--dev"]:
+    if args[:1] == ["--search"]:
+        run_search(args[1])
+    elif args[:1] == ["--dev"]:
         run_dev(int(args[1]) if len(args) > 1 else 8765)
     else:
         smoke = args[:1] == ["--smoke"]

@@ -18,7 +18,7 @@
     <li><button data-step="flyovers" disabled><b>Flyovers</b><small id="sum-flyovers"></small></button></li>
     <li><button data-step="result" disabled><b>Result</b><small id="sum-result"></small></button></li>
   </ol>
-  <div id="sample-note" hidden><b>Simulated sample</b> The aircraft, sound and result are made up to show how Flyover works.</div>
+  <div id="sample-note" hidden><b>Simulated sample</b> The flights are real, from Dec 23, 2026. The listener and the sound are made up, and the spot is what Flyover found.</div>
 </nav>
 
 <main>
@@ -105,7 +105,9 @@
         <div><dt>Time span</dt><dd id="size-hours">–</dd></div>
         <div><dt>Possible aircraft</dt><dd id="size-aircraft">–</dd></div>
         <div><dt>Search time</dt><dd id="size-run">–</dd></div>
+        <div><dt>Flight data</dt><dd id="size-data">–</dd></div>
       </dl>
+      <p id="data-problem" class="error" role="status"></p>
       <p id="saving"></p>
       <p id="outlook"></p>
       <button type="button" id="to-flyovers" class="primary" disabled>Continue to flyovers</button>
@@ -127,7 +129,7 @@
   <div id="gram-wrap"><canvas id="gram" tabindex="0" role="application" aria-label="Spectrogram. Drag to draw a box. Arrow keys move the selected box, Delete removes it."></canvas>
     <canvas id="overview" aria-hidden="true"></canvas><output id="readout"></output></div>
   <div id="boxes-area">
-    <div id="boxes"></div>
+    <div><div id="finds" role="status"></div><div id="boxes"></div></div>
     <aside>
       <label class="field">Is this one unedited recording?<select id="unedited"><option value="">Not sure</option><option value="yes">Yes, no cuts</option><option value="no">No, it was edited</option></select></label>
       <p class="hint">A cut breaks the timing between planes, which is the strongest clue.</p>
@@ -153,7 +155,7 @@
   <div class="pane" id="findings" tabindex="-1"></div>
 </section>
 
-<div id="busy" hidden><div><p>Searching past flights</p><progress max="1"></progress><button type="button" id="cancel">Cancel</button></div></div>
+<div id="busy" hidden><div><p id="stage" role="status">Searching past flights</p><progress max="1"></progress><button type="button" id="cancel">Cancel</button></div></div>
 </main>
 <script type="module" src="app.js"></script>
 </body>

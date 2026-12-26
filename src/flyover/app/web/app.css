@@ -125,7 +125,10 @@ dt { font-size: 12px; color: var(--muted); }
 #readout { position: absolute; right: 10px; top: 8px; padding: 2px 8px; border-radius: 5px; background: rgb(12 18 25 / .8); color: #dbe4ec; font-size: 12px; pointer-events: none; }
 #readout:empty { display: none; }
 #boxes-area { flex: 0 1 230px; min-height: 150px; display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 20px; }
-#boxes { overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+#boxes-area > div { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; min-height: 0; }
+#finds { font-size: 13px; color: var(--muted); display: grid; gap: 6px; max-height: 110px; overflow: auto; }
+#finds:empty { display: none; }
+#boxes { grid-row: 2; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 #boxes table { width: 100%; border-collapse: collapse; }
 #boxes th { position: sticky; top: 0; background: var(--panel); text-align: left; font-size: 12px; font-weight: 400; color: var(--muted); padding: 8px 10px; z-index: 1; }
 #boxes td { padding: 4px 10px; border-top: 1px solid var(--line); }

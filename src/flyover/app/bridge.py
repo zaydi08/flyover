@@ -20,11 +20,13 @@ from .outlook import outlook
 from .regions import add_regions
 
 WEB = Path(__file__).parent / "web"
-SAMPLES = ("two-flyovers-30-min", "three-flyovers", "two-flyovers")
+SAMPLES = ("two-flyovers", "three-flyovers", "one-flyover")
 EXTENSIONS = (
     "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "3gp",
     "wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff", "caf",
 )  # fmt: skip
+
+WRITTEN_FOR_PEOPLE = ("AudioError", "FlightError")  # named, so the parts that define them load only when needed
 
 log = logging.getLogger("flyover.app")
 
@@ -43,7 +45,7 @@ def answer(method):
         except Refused as e:
             return {"ok": False, "error": str(e)}
         except Exception as e:
-            if type(e).__name__ == "AudioError":  # its message is written for the person
+            if type(e).__name__ in WRITTEN_FOR_PEOPLE:
                 return {"ok": False, "error": str(e)}
             log.exception("%s failed", method.__name__)
             return {"ok": False, "error": f"Something went wrong inside Flyover ({type(e).__name__})."}
@@ -66,7 +68,7 @@ def load_engine():
         from flyover import api
     except ImportError:
         return None
-    return api
+    return api if api.available() else None
 
 
 def finished(result):
@@ -172,7 +174,7 @@ class Bridge:
         if self._sample:
             estimate = {"n_aircraft": self._sample["n_aircraft"], "run_seconds": None, "simulated": True}
         elif engine:
-            estimate = engine.estimate(request)
+            estimate = engine.estimate({**request, "duration_s": self._duration()})
         return {
             "request": request,
             "estimate": estimate,
@@ -204,6 +206,12 @@ class Bridge:
         return {"cuts": [c["time_s"] for c in self._need_session().cuts()]}
 
     @answer
+    def suggest(self):
+        """Stretches that may be a passing plane, for the person to accept or dismiss. Slow on long files."""
+        find = getattr(self._session, "find_flyovers", None)
+        return {"finds": find() if find else []}
+
+    @answer
     def trace(self, box):
         if not self._sample:
             result = self._need_session().trace(box)
@@ -226,6 +234,9 @@ class Bridge:
         error = "No falling tone found in this box. Drag it around a line that slopes down."
         return {"trace": {"id": box["id"], "ok": False, "points": [], "error": error, "warnings": []}}
 
+    def _duration(self):
+        return self._session.duration_s if self._session else 0
+
     def _need_session(self):
         if self._session is None:
             raise Refused("Open a recording first.")
@@ -240,6 +251,7 @@ class Bridge:
         ``unedited`` is True, False or None when the person isn't sure.
         """
         request = {**inputs.build_request(time, place), "cuts": cuts, "unedited": unedited}
+        request["duration_s"] = self._duration()
         if request["needs_zone"]:
             raise inputs.InputError("zone", "Choose a time zone first.")
         if self._sample:
@@ -251,8 +263,8 @@ class Bridge:
             raise Refused("Box at least one flyover first.")
         job = {"state": "running", "progress": 0.0, "cancel": threading.Event()}
 
-        def report(share):
-            job["progress"] = float(share)
+        def report(share, stage="Searching past flights"):
+            job["progress"], job["stage"] = float(share), stage
             if job["cancel"].is_set():
                 raise InterruptedError
 
@@ -262,9 +274,12 @@ class Bridge:
                 job["state"] = "done"
             except InterruptedError:
                 job["state"] = "cancelled"
-            except Exception:
-                log.exception("locate failed")
-                job["error"], job["state"] = "The search stopped because of an error inside Flyover.", "failed"
+            except Exception as e:
+                known = type(e).__name__ in WRITTEN_FOR_PEOPLE
+                if not known:
+                    log.exception("locate failed")
+                job["error"] = str(e) if known else "The search stopped because of an error inside Flyover."
+                job["state"] = "failed"
 
         with self._lock:
             if self._job and self._job["state"] == "running":

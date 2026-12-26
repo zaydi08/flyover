@@ -1,0 +1,183 @@
+"""The real search on real flights: one hour around Phoenix on 23 December 2026, cut out by packaging/make_sample.py."""
+
+import copy
+import io
+import json
+import urllib.error
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from flyover import api, flights
+from flyover.app import inputs
+
+DATA = Path(__file__).parents[1] / "data"
+SAVED = json.loads((DATA / "search.json").read_text())
+CAIRO = {"kind": "circle", "lat": 30.04, "lon": 31.24, "radius_km": 50}
+MAINE = {"kind": "circle", "lat": 46.9, "lon": -69.0, "radius_km": 50}
+
+
+@pytest.fixture(autouse=True)
+def saved_flights(monkeypatch):
+    monkeypatch.setenv("FLYOVER_HOME", str(DATA))
+
+    def no_network(*args, **kwargs):
+        raise urllib.error.URLError("tests are offline")
+
+    monkeypatch.setattr(flights, "_open", no_network)
+    flights._sizes.clear()
+
+
+def request(**changes):
+    return {**copy.deepcopy(SAVED["request"]), **changes}
+
+
+def window(start, hours, zone="UTC"):
+    a = datetime.fromisoformat(start).replace(tzinfo=UTC)
+    return {"zone": zone, "start_utc": a.isoformat(), "end_utc": (a + timedelta(hours=hours)).isoformat()}
+
+
+def run(req, flyovers=None):
+    return api.locate(req, flyovers or SAVED["flyovers"], lambda *_: None)
+
+
+def km_off(result):
+    best = result["spots"][0]
+    return inputs.distance_km(best["lat"], best["lon"], *SAVED["true_spot"])
+
+
+def test_two_traced_flyovers_find_the_simulated_listener():
+    result = run(request())
+    assert result["verdict"] == "located" and not result["simulated"]
+    assert km_off(result) < 0.2
+    assert sum(c[2] for c in result["cells"]) + result["spread"] == pytest.approx(1, abs=1e-3)
+    for card in result["evidence"]:
+        assert card["matched"] and card["fit_error_hz"] < 1
+        assert card["predicted"]["closest_time_s"] == pytest.approx(card["measured"]["closest_time_s"], abs=5)
+    json.dumps(result)
+
+
+def test_each_spots_own_time_zone_gives_the_same_answer():
+    right = request()["windows"][0]
+    shift = timedelta(hours=-3)
+    wrong = {
+        "zone": "America/New_York",
+        **{k: (datetime.fromisoformat(right[k]) + shift).isoformat() for k in ("start_utc", "end_utc", "center_utc")},
+    }
+    result = run(request(windows=[wrong, right]))
+    assert result["verdict"] == "located" and km_off(result) < 0.2
+
+
+def test_estimate_counts_the_aircraft():
+    out = api.estimate(request())
+    assert out["n_aircraft"] > 100 and out["problem"] is None and out["download_days"] == []
+
+
+def test_no_flight_data_is_not_called_weak_evidence():
+    abroad = run(request(area=CAIRO))
+    assert abroad["verdict"] == "no_flight_data" and "contiguous US" in abroad["reason"]
+    assert "contiguous US" in api.estimate(request(area=CAIRO))["problem"]
+    alaska = run(request(area={"kind": "states", "states": ["AK"]}))
+    assert alaska["verdict"] == "no_flight_data"
+    empty = run(request(area=MAINE))
+    assert empty["verdict"] == "no_flight_data" and "Nobody" in empty["reason"]
+    quiet = run(request(windows=[window("2026-12-23T02:00", 1)]))
+    assert quiet["verdict"] == "no_flight_data" and "widen" in quiet["reason"]
+
+
+def test_a_day_nobody_published_is_no_flight_data(monkeypatch):
+    monkeypatch.setattr(flights, "archive_sizes", lambda day: [])
+    late = request(windows=[window("2026-12-20T02:00", 1)])
+    assert run(late)["verdict"] == "no_flight_data"
+    assert "No flight data has been published" in api.estimate(late)["problem"]
+
+
+def test_offline_says_so():
+    later = request(windows=[window("2026-12-20T02:00", 1)])
+    assert api.estimate(later)["download_bytes"] is None
+    with pytest.raises(flights.FlightError, match="internet"):
+        run(later)
+
+
+def test_long_spans_are_refused_before_any_download():
+    long = request(windows=[window("2026-12-10T00:00", 24 * 6)])
+    assert "Narrow it" in api.estimate(long)["problem"]
+    with pytest.raises(flights.FlightError, match="Narrow it"):
+        run(long)
+
+
+def test_flyovers_on_two_sides_of_a_cut_are_not_combined():
+    a, b = SAVED["flyovers"]
+    between = (a["t_end_s"] + b["t_start_s"]) / 2
+    used, notes = api.pick_flyovers([a, b], [between], None)
+    assert len(used) == 1 and "Cuts separate" in notes[0]
+    used, notes = api.pick_flyovers([a, b], [between], True)  # the person says nothing was cut
+    assert len(used) == 2 and not notes
+    inside = (b["t_start_s"] + b["t_end_s"]) / 2
+    used, notes = api.pick_flyovers([a, b], [inside], None)
+    assert [x for x, _ in used] == ["A"] and "cut inside" in notes[0]
+
+
+def test_overlapping_points_are_not_counted_as_extra_evidence():
+    t = np.arange(0, 30, 0.25)
+    seconds, _, _ = api._each_second(t, t, t)
+    assert len(seconds) == 30
+
+
+def test_one_flyover_must_be_nearly_certain():
+    assert api.LOCATED[1] > 0.9 > api.LOCATED[2]
+
+
+def test_the_state_grid_matches_the_outlines():
+    grid = api.us_grid()
+    for town, state in {"Phoenix, AZ": "AZ", "Austin, TX": "TX", "Boston, MA": "MA", "Detroit, MI": "MI"}.items():
+        p = inputs.search_places(town)[0]
+        i = int(grid(np.radians(p["lat"]), np.radians(p["lon"])))
+        assert grid.names[i] == state
+    for i, code in enumerate(grid.names):
+        if code != "DC":
+            assert grid.area[i] / 1e6 == pytest.approx(inputs.states()[code]["area_km2"], rel=0.35), code
+
+
+class Body(io.BytesIO):
+    def __init__(self, data, status, fail_at=None):
+        super().__init__(data)
+        self.status, self.fail_at = status, fail_at
+
+    def readinto(self, into):
+        if self.fail_at is not None and self.tell() >= self.fail_at:
+            raise OSError("connection reset")
+        limit = None if self.fail_at is None else self.fail_at - self.tell()
+        return super().readinto(memoryview(into)[:limit])
+
+
+def test_a_dropped_download_resumes_where_it_stopped():
+    parts = {"aa": bytes(range(256)) * 20, "ab": b"tail" * 100}
+    opened, shares = [], []
+
+    def open_url(url, start=0):
+        part = url[-2:]
+        opened.append((part, start))
+        first = part == "aa" and start == 0
+        return Body(parts[part][start:], 206 if start else 200, fail_at=1000 if first else None)
+
+    raw = flights.Download(date(2026, 1, 1), [len(p) for p in parts.values()], shares.append, open_url, wait=0)
+    assert io.BufferedReader(raw, 700).read() == parts["aa"] + parts["ab"]
+    assert opened == [("aa", 0), ("aa", 1000), ("ab", 0)]
+    assert shares == sorted(shares) and shares[-1] == 1
+
+
+def test_a_download_can_be_cancelled_and_gives_up_politely():
+    def stop(share):
+        raise InterruptedError
+
+    with pytest.raises(InterruptedError):
+        flights.Download(date(2026, 1, 1), [10], stop, None).readinto(bytearray(4))
+
+    def broken(url, start=0):
+        raise OSError
+
+    with pytest.raises(flights.FlightError, match="download stopped"):
+        flights.Download(date(2026, 1, 1), [10], lambda s: None, broken, wait=0).readinto(bytearray(4))

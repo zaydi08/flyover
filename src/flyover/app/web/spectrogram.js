@@ -187,7 +187,12 @@ export class Spectrogram {
   }
 
   add(p, q) {
-    const box = { id: `b${Date.now().toString(36)}`, t_start_s: p.t, t_end_s: q.t, f_low_hz: p.f, f_high_hz: q.f };
+    this.accept({ t_start_s: p.t, t_end_s: q.t, f_low_hz: p.f, f_high_hz: q.f });
+  }
+
+  /** Take on a box with these edges, drawn or suggested. */
+  accept({ t_start_s, t_end_s, f_low_hz, f_high_hz }) {
+    const box = { id: `b${Date.now().toString(36)}${this.boxes.length}`, t_start_s, t_end_s, f_low_hz, f_high_hz };
     this.tidy(box);
     // A box over the same moments is most likely another harmonic of the same plane.
     const mid = (box.t_start_s + box.t_end_s) / 2;
