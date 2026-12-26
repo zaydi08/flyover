@@ -16,7 +16,7 @@ tested on a real recording.
 This project was inspired by a video from the YouTube channel colsto, which showed that faint aircraft
 sounds in a recording can reveal where it was made. The general approach (Doppler curves matched to ADS-B
 tracks, with several flyovers scored together) comes from that video. The code here is my own
-implementation, and colsto is not affiliated with this project. Video: [ADD LINK]
+implementation, and colsto is not affiliated with this project. Video: https://www.youtube.com/watch?v=UytYrhYLOKI
 
 ## What this project adds
 
@@ -87,14 +87,15 @@ M3. Flight data lives outside the repository; see `make data`.
 
 ## Related work
 
-Other people have published open-source versions of this idea. Only their READMEs were read, so this code
-stays independent.
+Other people have published open-source versions of this idea. Their source was read to understand their methods; no code
+was copied or ported. [docs/prior-work.md](docs/prior-work.md) compares their methods and reported results.
 
+- [Sixteen1-6/Aircraft-Doppler-Geolocation](https://github.com/Sixteen1-6/Aircraft-Doppler-Geolocation)
 - [digitalis-p/doppler-locate](https://github.com/digitalis-p/doppler-locate) and
   [benjaminchristie/doppler-locate](https://github.com/benjaminchristie/doppler-locate)
 - [D3nFaina/sound-geolocator](https://github.com/D3nFaina/sound-geolocator)
 - [dyneresearch/DopplerGPS](https://github.com/dyneresearch/DopplerGPS)
-- audio2loc (no public repository found when this was written)
+- [EthanJamesLew/audio2loc](https://github.com/EthanJamesLew/audio2loc)
 
 ## Data and licenses
 
