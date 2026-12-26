@@ -45,12 +45,14 @@ def quad(P, a, b, c):
 def single_tiles(idx, nd, tau, v0, lnd0, P, lnorm, zargs, reach=2.6, ng=9):
     """For one flyover: every tile's evidence, integrated across the strip.
 
-    Rows: node, side, best offset g, ln evidence per second of start time, start, lat, lon, strip width.
+    Returns nodes, and single-precision rows (metre and 0.02 s resolution) of
+    ln evidence per second of start time, start, lat, lon, strip width.
     """
     t, lat, lon, z, vx, vy, vz = nd
     sd_d = np.sqrt(np.linalg.inv(P)[2, 2])
     lo_d, hi_d = np.exp(lnd0 - reach * sd_d), np.exp(lnd0 + reach * sd_d)
-    out = np.empty((2 * len(idx), 8), np.float64)
+    who = np.empty(2 * len(idx), np.int32)
+    out = np.empty((2 * len(idx), 5), np.float32)
     n = 0
     for i in idx:
         v = np.sqrt(vx[i] ** 2 + vy[i] ** 2 + vz[i] ** 2)
@@ -62,7 +64,7 @@ def single_tiles(idx, nd, tau, v0, lnd0, P, lnorm, zargs, reach=2.6, ng=9):
         g1 = np.sqrt(hi_d**2 - h0 * h0)
         dg = (g1 - g0) / ng
         for side in (-1.0, 1.0):
-            s, m0, m1, m2, top, tg, tl, to, ts = 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0
+            s, m1, m2, top, tl, to, ts = 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0
             for q in range(ng):
                 g = g0 + (q + 0.5) * dg
                 la, lo, d, h = abeam(lat[i], lon[i], z[i], vx[i], vy[i], vz[i], side, g, 0.0, zargs)
@@ -71,14 +73,16 @@ def single_tiles(idx, nd, tau, v0, lnd0, P, lnorm, zargs, reach=2.6, ng=9):
                 m1 += w * g
                 m2 += w * g * g
                 if w > top:
-                    top, tg, tl, to, ts = w, g, la, lo, t[i] + d / 340.0 - tau
+                    top, tl, to, ts = w, la, lo, t[i] + d / 340.0 - tau
             if top < 1e-4:
                 continue
             m0 = m1 / s
             width = np.sqrt(max(m2 / s - m0 * m0, 0) + dg * dg / 12)
-            out[n] = np.array([i, side, tg, np.log(s * dg * vh) + lnorm, ts, tl, to, width])
+            who[n] = i
+            out[n, 0], out[n, 1], out[n, 2], out[n, 3] = np.log(s * dg * vh) + lnorm, ts, tl, to
+            out[n, 4] = width
             n += 1
-    return out[:n]
+    return who[:n].copy(), out[:n].copy()
 
 
 @njit(cache=True)
@@ -94,7 +98,10 @@ def build_index(idx, t, lat, lon):
     for a in range(len(idx)):
         keys[a] = _key(t[idx[a]], lat[idx[a]], lon[idx[a]])
     o = np.argsort(keys)
-    size = 1 << int(np.ceil(np.log2(max(len(idx), 4) * 2)))
+    different = 1
+    for a in range(1, len(o)):
+        different += keys[o[a]] != keys[o[a - 1]]
+    size = 1 << int(np.ceil(np.log2(max(different, 4) * 2)))
     slot = np.full(size, -1, np.int64)
     first = np.zeros(size, np.int64)
     prev = np.int64(-1)

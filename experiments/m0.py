@@ -15,6 +15,7 @@ os.environ.setdefault("NUMBA_NUM_THREADS", "1")
 import argparse
 import json
 import multiprocessing as mp
+import multiprocessing.connection
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -115,18 +116,53 @@ def trial(args):
     return rows, info
 
 
+def work(job, out):
+    rows, info = trial(job)
+    text = "".join(json.dumps({**r, **{"redraws": info["redraws"], "slant": info["slant"]}}) + "\n" for r in rows)
+    fd = os.open(out, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+    os.write(fd, text.encode())
+    os.close(fd)
+    print(job[:2], info["seconds"], "s", flush=True)
+
+
 def run(a):
+    """One process per recording, so memory is returned. Finished recordings are skipped on a rerun."""
     for t in set(TIMES) - set(a.times):
         del TIMES[t]
     setup(a.data, a.days)
-    jobs = [(k, s, a.setting, a.missing) for s in range(a.first, a.first + a.trials) for k in a.flyovers]
     a.out.parent.mkdir(parents=True, exist_ok=True)
-    t0 = time.time()
-    with a.out.open("w") as f, mp.get_context("fork").Pool(a.workers) as pool:
-        for i, (rows, info) in enumerate(pool.imap_unordered(trial, jobs)):
-            for r in rows:
-                f.write(json.dumps({**r, "days": a.days}) + "\n")
-            print(i + 1, len(jobs), round(time.time() - t0), rows[0]["flyovers"], info, flush=True)
+    done = set()
+    if a.out.exists():
+        done = {(r["flyovers"], r["seed"]) for r in map(json.loads, a.out.open())}
+    jobs = [(k, s, a.setting, a.missing) for s in range(a.first, a.first + a.trials) for k in a.flyovers]
+    jobs = [j for j in jobs if j[:2] not in done]
+    ctx = mp.get_context("fork")
+    retry, live = [], {}
+
+    def drain(limit):
+        while len(live) > limit:
+            mp.connection.wait([p.sentinel for p in live])
+            for p in [p for p in live if not p.is_alive()]:
+                p.join()
+                j = live.pop(p)
+                if p.exitcode:
+                    retry.append(j)
+
+    for j in jobs:
+        drain(a.workers - 1)
+        p = ctx.Process(target=work, args=(j, a.out))
+        p.start()
+        live[p] = j
+    drain(0)
+    again, retry = retry, []
+    for j in again:  # anything that died, most likely for lack of memory, gets the machine to itself
+        print("again", j[:2], flush=True)
+        p = ctx.Process(target=work, args=(j, a.out))
+        p.start()
+        live[p] = j
+        drain(0)
+    if retry:
+        raise SystemExit(f"these recordings failed twice: {[j[:2] for j in retry]}")
 
 
 def main():

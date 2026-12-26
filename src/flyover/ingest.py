@@ -144,6 +144,8 @@ def ingest(stream, types_path, terrain_path, out: Path, workers=4) -> dict:
             files += n
             bad += b
             parts += res
+    if not parts:
+        raise SystemExit(f"read {files} aircraft files, but none came low enough inside the terrain grid: no coverage")
     parts.sort(key=lambda r: r["icao"])
     lens = [len(r["t"]) for r in parts]
 

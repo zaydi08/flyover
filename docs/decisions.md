@@ -26,6 +26,11 @@
   so its errors are far larger than the fit's own error bars: on 400 simulated passes on 23 December 2026 the
   spread was 1.2 s, 3.4 m/s and 14%. Speed and distance errors move together (correlation 0.8), and the
   search uses that. Final scores come from the exact curve along the real path.
+- **Bad straight fits get wider error bars.** Passes whose curve strays from a straight pass were behind nearly
+  all lost candidates on the calibration days. The systematic error now grows with that misfit, from 0.6 to 6 times
+  the typical variance.
+- **Error bars are widened** by 0.6% of the pitch, for small errors in the published path. On the calibration days
+  the 90% region held the truth only about 60% of the time without this, and 92% or more with it.
 - **Nuisance terms** solved with each hypothesis: wind, speed of sound, one pitch and one small timing error
   per flyover.
 - **Aircraft missing from the data** are allowed at a cost: one unexplained pass per five hours.
@@ -45,6 +50,13 @@
   **Shaky**: first in at least 40%. **Fails**: anything else.
 - A rough time of ± X is a bell curve with standard deviation X/2, cut off at ± X. The 50 km circle is the
   same. State and country are flat. The truth is drawn from the same curves, so hints are honest.
+- 100 recordings per flyover count for windows up to ± 2 h. ± 6 h uses the first 40 of them, because each one
+  searches about 20 million aircraft positions.
 - Simulated listeners and the locator share the same flight tracks, so M0 cannot show errors from bad or
   missing tracks except where a run says otherwise. It says whether the idea can work, not how well the
   app does on real audio.
+
+## Memory
+
+The first July runs used up to 8 GB in one search and ran out of memory. The search now stores single-precision
+tiles and applies hints in chunks. The 17 recordings finished before the change gave the same ranks and areas after it.
