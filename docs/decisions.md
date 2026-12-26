@@ -67,6 +67,12 @@
   10 km. The radius is always shown. Airliners on one approach path sound alike along it, so a few km is sometimes the
   honest answer.
 - **Exact start times are searched ± 2.5 minutes.** Recorder clocks at the public test sites were up to 2 minutes off.
+- **The app names a place only where the held-out test supports it:** an area of about 50 km and a start time known to
+  ± 5 minutes. Wider areas and looser times show possible places, not confirmed. On the whole US the one place named in
+  the test was wrong. At ± 30 minutes and ± 2 hours nothing was named, so those windows are untested in practice.
+- **Known failure.** With several airliners following one path, all matches can fit again a minute or two earlier or
+  later at another place. Shuffled times can't catch that. Tuning recording 21764717 does this at ± 5 minutes over the
+  whole US. Next idea: refuse when another clock shift at another place keeps a fair share of the probability.
 - **Tuning and test are split by site**, in a list fixed before any search result. The search was tuned on 14 sites.
 
 ## M0 rules, fixed before the test run

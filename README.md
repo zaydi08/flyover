@@ -7,9 +7,8 @@ matches the way their pitch falls against historical flight tracks, and returns 
 likely spots, how confident it is, and which aircraft matched. When the match isn't convincing it
 says "not enough evidence".
 
-**Status: early development.** The flight data loader, physics and candidate search exist and are being
-tested on simulated listeners (milestone M0). There is no app to download yet, and nothing here has been
-tested on a real recording.
+**Status: early, and it usually has no answer.** Version 3 searches with airliners as well as propeller planes. In a
+one-time test on 19 real one-hour recordings kept aside, it named a place for one, correctly. See the results below.
 
 ## Inspiration
 
@@ -24,7 +23,32 @@ implementation, and colsto is not affiliated with this project. Video: https://w
 - Confidence that is measured, not made up, plus the ability to say "not enough evidence"
 - A benchmark on recordings with known locations
 
-## Can it work? Simulated results (M0)
+## Does it work? Real recordings
+
+One-hour public recordings at known places (Eclipse Soundscapes on Zenodo, April 2024). The
+planes were found in the sound automatically. "Right" means the true place lies inside the radius Flyover stated, or
+within 1 km.
+
+| Place hint | Start time | Kept aside (19) | Named with flights from a wrong day | Tuning (14) |
+|---|---|---|---|---|
+| 50 km | ± 2.5 min | 1 right, 0 wrong, 18 no answer | 0 of 31 | 9 right, 0 wrong, 5 no answer |
+| 50 km | ± 5 min | 1 right, 0 wrong, 18 no answer | 0 of 18 | not run |
+| 50 km | ± 30 min | 0 right, 0 wrong, 19 no answer | 0 of 18 | 9 right, 0 wrong, 5 no answer |
+| 50 km | ± 120 min | 0 right, 0 wrong, 19 no answer | 0 of 18 | not run |
+| contiguous US | ± 2.5 min | 0 right, 1 wrong, 18 no answer | not run | 6 right, 0 wrong, 8 no answer |
+
+- **Tuning recordings look much better than the test, so don't expect their numbers.** Their sites were also used to
+  build the detector, and they have more clear engine tones: 11 of 14 have four or more, against 5 of the 19 kept aside.
+- **Whole-US answers aren't trusted yet.** The only one named in the test was wrong, 3,694 km off. The app shows such
+  places as possible, not confirmed.
+- **Silence helps, on the tuning recordings only.** Counting planes that should have been heard but weren't gave 9 right
+  and 0 wrong. Without it: 8 right and 1 wrong.
+- All rows, errors and radii: [results/real/table.md](results/real/table.md).
+
+What helps most: a long recording (an hour is good), outdoors in a quiet place near an airport, an area, and an exact
+start time.
+
+## Simulated results for the first search (M0)
 
 Real flight tracks from 15 and 16 July 2026, simulated listeners, simulated measurement errors. **No real
 recording was used.** Each cell says how often the true spot came first, within 1 km.
@@ -59,12 +83,14 @@ or link several recordings to one person.
 
 ## How it works
 
-1. Each flyover's falling pitch curve is fitted for speed, closest distance and time.
-2. Flight tracks are filtered to propeller aircraft that were low enough and flying at that speed. Each one
-   puts the listener in a strip beside its path.
-3. With two or more flyovers, only spots where a second aircraft also fits, at the right moment, survive.
-4. For the surviving spots, the exact curve the listener would have heard is computed from the real path and
-   compared with the recording, with one shared clock, and turned into probabilities.
+1. Falling engine tones and the ripple of a jet's roar are found in the sound. Each gives the moment a plane was
+   closest and its distance divided by its speed; clear tones also give the speed.
+2. Every plane in the flight data leaves a mark on each place it passes: when its closest point would be heard there,
+   how far away it was and how fast it flew.
+3. For every place and start time, all heard planes are compared with those marks together. A heard plane may be missing
+   from the flight data. A plane that should have been heard but wasn't counts against the place.
+4. The same sounds are moved to random times and searched again, 20 times. If luck does nearly as well as the real
+   recording, the answer is "not enough evidence".
 
 ## For developers
 
@@ -80,7 +106,8 @@ M3. Flight data lives outside the repository; see `make data`.
 |---|---|
 | `src/flyover/physics.py` | What a listener hears, and the flyover fit |
 | `src/flyover/ingest.py`, `tracks.py` | adsb.lol daily archive to Parquet, and tracks on a 5 s step |
-| `src/flyover/search.py`, `score.py`, `locate.py` | Candidates, exact-curve scoring, probability map |
+| `src/flyover/everywhere.py` | The search: what every place would have heard, and the check against luck |
+| `src/flyover/search.py`, `score.py`, `locate.py`, `patches.py` | The first search, for propeller planes only |
 | `src/flyover/places.py`, `terrain.py` | Time and place hints, ground elevation |
 | `src/flyover/sim.py`, `experiments/` | Simulated recordings and the milestone experiments |
 | `docs/decisions.md` | Assumptions and tradeoffs |
