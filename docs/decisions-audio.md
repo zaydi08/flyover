@@ -221,3 +221,72 @@ of simulated room noise and appliance hum. These clips were used for tuning, so 
 | 12 dB | 22 of 40 | 0 |
 | 18 dB | 9 of 40 | 0 |
 | 24 dB | 1 of 40 | 0 |
+
+## Jets (version 3)
+
+Jets are found two ways: by the falling tone of their engines (best, `audio/tones.py`) and by a ripple their ground echo makes
+(`audio/ripple.py`).
+
+**The engine tone.** Broad, about 1 to 2% wide, mostly 550 to 3,200 Hz. It falls like a propeller's tone, so it gives speed and distance
+separately. The finder needs short windows and wide pitch steps, and takes out whatever a level or gently sliding tone explains.
+Real sound, finds matched to adsb.lol tracks on time, speed and distance / speed, with one clock offset fitted per site:
+
+| | Finds scoring 9 or more | Matched | By luck, mean (most in 100) |
+|---|---|---|---|
+| 14 sites used for building | 50 | 30 | 8.8 (14) |
+| 12 fresh sites, run once | 9 | 4 | 0.2 (1) |
+| 7 sites already used to test the ripple, run once | 17 | 5 | 0.8 (3) |
+
+- From 11 up ("likely"): 25 of 33 matched at the building sites, 3 of 5 at the fresh ones.
+- Against the tracks, one sigma: 13% in speed and 29% in distance at the building sites. The 4 fresh matches were within 7% and 18%,
+  with distances about 14% short on average.
+- All 24 finds on three Adelaide streets came during labelled aircraft. Two hours of a Barcelona street gave none.
+- Nine finds in 12 hours is few. Most of those places had only two or three aircraft within 4 km in the hour.
+- With the true speed and distance given, a falling tone could be told from chance for 11 of 12 jets within 1.5 km, but only for
+  about a quarter from 1.5 to 2.5 km. So engine tones are mainly for close jets.
+
+**The ripple.** A jet's roar reaches the microphone directly and off the ground. The two copies cancel at pitches proportional to
+slant distance / height, so dark and bright bands sink, turn and climb as the jet passes. `audio/ripple.py` looks for that U shape
+across 120 to 3,500 Hz. It gives the closest time and distance / speed as one number, not distance and speed separately. The engine tone gives both,
+so it wins when both are found.
+
+**What was tested.** Real sound: one hour from each of 14 US sites of the Eclipse Soundscapes project (Zenodo, April 2024,
+CC BY 4.0), compared with adsb.lol tracks. The detector was built while looking at these, so expect new places to do worse.
+
+- Each site's recorder clock was off by an unknown amount, up to about two minutes. With one offset fitted per site, 49 pairs of
+  finds and tracked passes agreed in both time and distance / speed. Finds shifted to random times, given the same freedom, gave 19
+  on average and never more than 26 in 200 tries. (Early version, score above 3.)
+- At the six sites with a clear offset, 33 of 70 tracked jets within 7 km were found: half at a slant distance of about 2,750 m.
+  Other aircraft: 12 of 47, half at about 1,650 m. Choosing the best offset flatters these numbers a little.
+- At about half the sites almost nothing was found although jets passed. The cause is mostly **loud background**: between 200 and 600 Hz it
+  was about 10 dB louder there, so a jet stood out by 2 to 4 dB instead of 9 to 17. Within 3 km, 27 of 41 jets were found where the
+  background was below -37 dB and the jet's height was over half its slant distance, and 1 of 24 where it was louder. Jets low
+  on the horizon were rarely found too (0 of 17 within 3 km), but 16 of those were also at a loud place, so that part is less sure. These levels only mean something for the recorder used here.
+- Distance / speed is within 28% (one sigma) and the closest time within 4 s.
+- False finds: on three Adelaide streets (AeroSonicDB, tuning side), 26 of 29 finds fell in time labelled as aircraft, which was 12 to
+  21% of the hour. Two hours of a Barcelona street gave 11 finds, the strongest scoring 5.0; it has no aircraft labels.
+
+**Held-out test, run once with the finished detector.** Seven new sites, chosen for having at least four tracked aircraft within 4 km
+in the hour, so easier than an average place. Jet and propeller finds together, matched on both time and distance / speed, with one
+clock offset fitted per site. "By luck" is the same count with the finds shifted to random times.
+
+| | Finds | Explained by a tracked aircraft within 4.5 km | By luck, mean (most in 200) |
+|---|---|---|---|
+| 14 sites used for building | 148 | 52 | 20.8 (27) |
+| 7 held-out sites | 66 | 15 | 7.3 (10) |
+
+So the finds carry real information at new places too, but most are explained by no tracked aircraft. Some will be aircraft that adsb.lol
+doesn't have, others false finds; these data can't tell them apart. Only 6 tracked jets passed within 2,750 m at the
+held-out sites, too few for a find rate there.
+
+**"jet" is how it was found, not what it is.** Loud propeller planes leave the ripple too. If both ways find the same plane, the
+propeller tones win because they say more.
+
+**What could have been heard.** `AudioSession.audible()` gives the slant distance at which half the passing planes would be found, every
+5 s. The base distances are the measured ones above. They shrink in step with the background level (inverse distance), measured
+from the quiet part of the three minutes around, so that a plane doesn't hide itself. The test data agree with the direction of that
+effect but are too few to measure its size. Because half the sites were nearly deaf, the search should treat silence as weak.
+
+**Loading at 12 kHz.** Needed for the ripple. The propeller code still runs on a 4 kHz copy, so its results and speed don't change.
+
+To redo the finds: `python experiments/eclipse_passes.py SOUND_DIR OUT_DIR`.

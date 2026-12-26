@@ -19,6 +19,7 @@ import numpy as np
 from flyover.audio import AudioError, AudioSession, Box
 from flyover.audio import ripple as rp
 from flyover.audio.extract import Recording
+from flyover.audio.measure import curve_to_event
 
 
 def listen(path):
@@ -30,31 +31,22 @@ def listen(path):
     for f in s.find_flyovers():
         b = f["box"]
         box = Box(b["t_start_s"], b["t_end_s"], b["f_low_hz"], b["f_high_hz"])
-        if f["kind"] == "jet":
-            p = rp.measure(s.recording.samples, 12000, f["time_s"] - 5, f["time_s"] + 5)
-            if p is None:
-                continue
-            row = {"tca": p.time_s, "tca_sd": rp.TIME_SD, "ln_tau": np.log(p.tau), "ln_tau_sd": rp.LN_TAU_SD}
-            row |= {
-                "score": p.score,
-                "confidence": 0.8 if p.confidence == "likely" else 0.5,
-                "t": [],
-                "y": [],
-                "sd": [],
-            }
+        curve = s.jet_curve(box) if f["kind"] == "jet" else s.curve(box)
+        try:
+            e = curve_to_event(curve, f["kind"])
+        except AudioError:
+            continue
+        likely = f["confidence"] == "likely"
+        if isinstance(e, rp.Ripple):
+            row = {"shape": "ripple", "tca": e.time_s, "tca_sd": rp.TIME_SD, "ln_tau": np.log(e.tau)}
+            row |= {"ln_tau_sd": rp.LN_TAU_SD, "confidence": 0.4 if likely else 0.2, "t": [], "y": [], "sd": []}
         else:
-            curve = s.curve(box)
-            try:
-                e = s.event(box)
-            except AudioError:
-                continue
             to_tau = np.array([0, -1 / e.v, 1])
-            row = {"tca": e.tca, "tca_sd": np.sqrt(e.cov[0, 0]), "ln_tau": np.log(e.d / e.v)}
+            row = {"shape": "fall", "tca": e.tca, "tca_sd": np.sqrt(e.cov[0, 0]), "ln_tau": np.log(e.d / e.v)}
             row |= {"ln_tau_sd": np.sqrt(to_tau @ e.cov @ to_tau), "v": e.v, "d": e.d}
-            row |= {"confidence": 0.9 if f["confidence"] == "likely" else 0.5}
-            row |= {"t": curve.times.tolist(), "y": np.log(curve.freqs).tolist()}
-            row |= {"sd": (curve.sigmas / curve.freqs).tolist()}
-        passes.append({"kind": f["kind"], **{k: float(v) if np.isscalar(v) else v for k, v in row.items()}})
+            row |= {"confidence": 0.9 if likely else 0.5, "t": curve.times.tolist()}
+            row |= {"y": np.log(curve.freqs).tolist(), "sd": (curve.sigmas / curve.freqs).tolist()}
+        passes.append({"kind": f["kind"], **{k: float(v) if isinstance(v, np.floating) else v for k, v in row.items()}})
     start = f"{day[:4]}-{day[4:6]}-{day[6:]}T{clock[:2]}:{clock[2:4]}:{clock[4:]}+00:00"
     seconds = s.duration_s
     return path.stem, {
