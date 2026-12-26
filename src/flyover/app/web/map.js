@@ -182,11 +182,13 @@ export class FlyoverMap {
     let frames = 0, going = true;
     const count = () => { frames++; if (going) requestAnimationFrame(count); };
     requestAnimationFrame(count);
+    let picture = null;
     const colors = await new Promise((resolve) => {
       const read = () => {
         const w = gl.drawingBufferWidth, height = gl.drawingBufferHeight, px = new Uint8Array(w * height * 4), seen = new Set();
         gl.readPixels(0, 0, w, height, gl.RGBA, gl.UNSIGNED_BYTE, px);
         for (let i = 0; i < px.length; i += 4 * 97) seen.add((px[i] << 24) | (px[i + 1] << 16) | (px[i + 2] << 8) | px[i + 3]);
+        picture = map.getCanvas().toDataURL('image/jpeg', 0.6); // must be read in the same frame it was drawn
         resolve(seen.size);
       };
       map.once('render', read); map.triggerRepaint();
@@ -195,7 +197,7 @@ export class FlyoverMap {
     await new Promise((r) => setTimeout(r, 500));
     going = false;
     return {
-      colors, frames, errors: this.errors.slice(0, 5), loaded: map.loaded(), tiles: map.areTilesLoaded(), styled: !!map.isStyleLoaded(),
+      picture, colors, frames, errors: this.errors.slice(0, 5), loaded: map.loaded(), tiles: map.areTilesLoaded(), styled: !!map.isStyleLoaded(),
       sources: Object.fromEntries(Object.keys(map.getStyle().sources).map((k) => [k, map.isSourceLoaded(k)])),
       renderer: gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER), lost: gl.isContextLost(), glError: gl.getError(),
       size: [gl.drawingBufferWidth, gl.drawingBufferHeight], visible: document.visibilityState,

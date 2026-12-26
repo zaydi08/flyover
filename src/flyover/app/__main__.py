@@ -5,6 +5,7 @@ python -m flyover.app --dev [port]    the same screens in a browser on this comp
 python -m flyover.app --smoke         open the window, check the page works, and quit
 """
 
+import base64
 import json
 import logging
 import mimetypes
@@ -52,6 +53,10 @@ def run_app(smoke=False):
 
         def finish(value):
             report["page"] = value
+            picture = value.get("map", {}).pop("picture", None) if isinstance(value, dict) else None
+            if picture and os.environ.get("FLYOVER_SMOKE_MAP"):
+                with open(os.environ["FLYOVER_SMOKE_MAP"], "wb") as f:
+                    f.write(base64.b64decode(picture.split(",")[1]))
             answered.set()
 
         answered = threading.Event()

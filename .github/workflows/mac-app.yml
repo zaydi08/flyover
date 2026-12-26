@@ -22,12 +22,17 @@ jobs:
       - run: du -sh dist/Flyover.app
       - name: Open the app and walk a sample to its result
         run: |
-          FLYOVER_SMOKE_HOLD=25 dist/Flyover.app/Contents/MacOS/Flyover --smoke > smoke.txt & app=$!
+          FLYOVER_SMOKE_MAP=map.jpg FLYOVER_SMOKE_HOLD=25 dist/Flyover.app/Contents/MacOS/Flyover --smoke > smoke.txt & app=$!
           sleep 22; screencapture -x window.png || echo "no screenshot"
           wait $app && ok=0 || ok=1
           cat smoke.txt; exit $ok
       # A small copy in the log, so the look of a build can be checked without downloading it.
       - run: test ! -f window.png || (sips -Z 1300 -s format jpeg -s formatOptions 45 window.png --out small.jpg >/dev/null; echo "JPEG $(base64 -i small.jpg)")
+      - run: echo "MAP $(base64 -i map.jpg)"
+      - name: Can this machine show WebGL in a window at all?
+        run: |
+          python packaging/webgl_control.py & sleep 12; screencapture -x control.png; wait
+          sips -Z 900 -s format jpeg -s formatOptions 40 control.png --out control.jpg >/dev/null; echo "CONTROL $(base64 -i control.jpg)"
       - run: ditto -c -k --keepParent dist/Flyover.app Flyover-mac.zip && ls -lh Flyover-mac.zip
       - uses: actions/upload-artifact@v4
         with:
