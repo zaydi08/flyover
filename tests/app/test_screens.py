@@ -227,3 +227,21 @@ def test_the_self_test_sees_heat_on_the_map(page):
     report = page.evaluate("window.flyoverSmoke()")
     assert report["ok"], report
     assert report["map"]["errors"] == []
+
+
+def test_a_half_ready_app_window_is_waited_for(browser, address):
+    """pywebview first sets an empty api object, and adds the methods and fires its event a moment later."""
+    page = browser.new_page()
+    page.add_init_script("""
+        window.pywebview = { api: {} };
+        setTimeout(() => {
+            window.pywebview.api.start = async () => ({
+                ok: true, states: [], samples: [{ id: 'x', title: 'From the app' }], has_engine: false });
+            window.dispatchEvent(new CustomEvent('pywebviewready'));
+        }, 400);
+    """)
+    page.route("**/api/start", lambda route: route.fulfill(status=405))  # the app's own server has no such page
+    page.goto(address)
+    page.get_by_text("From the app").wait_for(timeout=3000)
+    assert page.locator("#notice").is_hidden()
+    page.close()

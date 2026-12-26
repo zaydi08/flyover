@@ -1,6 +1,7 @@
 // Calls into Python: through pywebview in the app, or over HTTP on this computer in --dev mode.
 const inApp = new Promise((resolve) => {
-  if (window.pywebview?.api) return resolve(true);
+  // The api object exists, empty, before its methods do.
+  if (window.pywebview?.api?.start) return resolve(true);
   window.addEventListener('pywebviewready', () => resolve(true), { once: true });
   // A plain browser never fires that event, but the dev server answers this call.
   fetch('api/start', { method: 'POST', headers: { 'X-Flyover': '1' }, body: '[]' })
