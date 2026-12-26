@@ -11,8 +11,9 @@ from flyover.audio import cuts as C
 from flyover.audio import spectrogram as S
 from flyover.audio.extract import find_gaps, load, probe
 from flyover.audio.measure import curve_to_event
-from flyover.audio.ripple import find_ripples, measure
+from flyover.audio.ripple import Ripple, find_ripples, measure
 from flyover.audio.synth import Pass, add_jet, add_pass, coloured_noise, noise_density
+from flyover.audio.tones import find_whines
 from flyover.audio.trace import Curve
 
 RATE = 4000
@@ -423,3 +424,37 @@ def test_loading_at_the_higher_rate_keeps_low_tones_in_time(tmp_path):
 
     whole = resample_poly(s.recording.samples, 1, 3)
     np.testing.assert_allclose(s._low[: len(whole)], whole, atol=1e-3 * np.abs(whole).max())  # no seam at 300 s
+
+
+def whine(rng, p, width=0.012, level_db=30.0):
+    """A jet's broad engine tone, its pitch jittering by a percent or so, in level noise."""
+    n = FULL * 200
+    x = coloured_noise(n, FULL, rng, slope=0.5)
+    t = np.arange(n) / FULL
+    jitter = np.interp(t, np.arange(0, 201, 0.02), rng.normal(size=10050))
+    f = p.frequency(t) * (1 + width * jitter)
+    amp = np.sqrt(2 * noise_density(x, FULL, p.f0) * 10 ** (level_db / 10)) / np.hypot(1, (t - p.tca) * p.v / p.d)
+    return (x + amp * np.sin(2 * np.pi * np.cumsum(f) / FULL)).astype(np.float32)
+
+
+def test_a_jets_engine_tone_gives_speed_and_distance(tmp_path):
+    p = Pass(1300, 120, 1400, 100)
+    s = AudioSession(write_wav(tmp_path / "a.wav", whine(np.random.default_rng(31), p), FULL))
+    found = [f for f in s.find_flyovers() if f["confidence"] == "likely"]
+    assert [f["kind"] for f in found] == ["jet"]
+    traced = s.trace(found[0]["box"])
+    points = Curve(True, None, [], *(np.array([q[k] for q in traced["points"]]) for k in ("t_s", "f_hz", "sigma_hz")))
+    e = curve_to_event(points, "jet")
+    assert not isinstance(e, Ripple)
+    assert e.v == pytest.approx(p.v, rel=0.12) and e.d == pytest.approx(p.d, rel=0.25)
+    assert abs(e.tca - p.tca - p.d / p.c) < 2
+
+
+def test_level_and_sliding_whines_are_not_jets():
+    rng = np.random.default_rng(32)
+    n = FULL * 200
+    t = np.arange(n) / FULL
+    for f in (1500 + 0 * t, 1500 + 3 * t, 2500 - 4 * t):  # a machine, one speeding up, one slowing down
+        x = coloured_noise(n, FULL, rng, slope=0.5)
+        amp = np.sqrt(2 * noise_density(x, FULL, 1500) * 10**3.0)
+        assert find_whines((x + amp * np.sin(2 * np.pi * np.cumsum(f) / FULL)).astype(np.float32), FULL) == []
