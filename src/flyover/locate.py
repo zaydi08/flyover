@@ -5,8 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from numba import njit, prange
+from numba import get_num_threads, njit, prange
 
+from . import patches as pa
 from . import search as se
 from .places import distance
 from .score import evidence, reference
@@ -113,9 +114,14 @@ class Locator:
         n = nodes
         self.nd = (n.t, n.lat, n.lon, n.z, n.vx, n.vy, n.vz)
         self.speed = np.sqrt(n.vx**2 + n.vy**2 + n.vz**2)
+        self.ground = terrain(np.degrees(n.lat), np.degrees(n.lon)).astype(np.float32)
 
-    def candidates(self, events, t0, t1):
-        """Every tile (one flyover) or multi-aircraft hypothesis for start times in [t0, t1]."""
+    def candidates(self, events, t0, t1, where=None, threads=None):
+        """Every tile (one flyover) or multi-aircraft hypothesis for start times in [t0, t1].
+
+        where: place hint. Aircraft that cannot be heard from inside it are left out from the start, so later
+        questions must stay inside the same hint.
+        """
         n, k = self.nodes, len(events)
         cov = [straight_pass_error(e) for e in events]
         P = [np.linalg.inv(c) for c in cov]
@@ -124,9 +130,14 @@ class Locator:
             for e, p, c in zip(events, P, cov, strict=True)
         ]
         lnorm = [-1.5 * np.log(2 * np.pi) - 0.5 * np.linalg.slogdet(c)[1] for c in cov]
+        far = max(e.d * np.exp(3 * p[5]) for e, p in zip(events, par, strict=True))
+        near = np.ones(len(n), bool) if where is None else where.near(n.lat, n.lon, far + 1000.0)
         idx = [
             np.flatnonzero(
-                (np.abs(self.speed - e.v) < 2.7 * np.sqrt(c[1, 1])) & (n.t > t0 + e.tca - 30) & (n.t < t1 + e.tca + 5)
+                near
+                & (np.abs(self.speed - e.v) < 2.7 * np.sqrt(c[1, 1]))
+                & (n.t > t0 + e.tca - 30)
+                & (n.t < t1 + e.tca + 5)
             )
             for e, c in zip(events, cov, strict=True)
         ]
@@ -147,36 +158,25 @@ class Locator:
             self.hyp = who[:, None]
             self.lw, self.start, self.lat, self.lon = r[:, 0], r[:, 1], r[:, 2], r[:, 3]
             return self._reset()
-        index = [se.build_index(i, n.t, n.lat, n.lon) for i in idx]
-        H, S = [], []
-        order = sorted(range(k), key=lambda j: len(idx[j]))  # start from the flyover fewest aircraft fit
-        for i, a in enumerate(order):
-            for b in order[i + 1 :]:
-                rows = se.pairs(idx[a], self.nd, par[a], par[b], index[b], self.terrain.args)
-                h = np.full((len(rows), k), -1, np.int64)
-                h[:, a], h[:, b] = rows[:, 0], rows[:, 1]
-                lw = -0.5 * rows[:, 3] + lnorm[a] + lnorm[b]
-                miss = np.full(len(rows), k - 2)
-                for c in range(k):
-                    if c in (a, b):
-                        continue
-                    who, chi = se.third(rows, self.nd, par[c], index[c], self.terrain.args)
-                    h[:, c] = who
-                    lw += np.where(who >= 0, -0.5 * chi + lnorm[c], 0)
-                    miss -= who >= 0
-                H.append(h)
-                S.append(np.c_[lw + LN_MISSING * miss, rows[:, 2], rows[:, 4:7]])
-        H, S = np.concatenate(H), np.concatenate(S)
-        if len(H):  # neighbouring tiles of the same passes are one hypothesis
+        rows, self.counts = pa.search(
+            events, [tuple(np.sqrt(np.diag(c)[1:])) for c in cov], n, self.ground,
+            self.terrain.args, [_noise(e) for e in events], t0, t1, near, threads or get_num_threads(),
+        )  # fmt: skip
+        H = rows[:, 4:].astype(np.int64)
+        # what the exact score gains on a curve that a straight pass fits badly
+        bent = np.array([0.5 * max(e.chi2 / _noise(e) ** 2 - len(e.t), 0) for e in events])
+        lw = -0.5 * rows[:, 0] + np.where(H >= 0, np.array(lnorm) + bent, LN_MISSING).sum(1)
+        S = np.c_[lw, rows[:, 1:4]]
+        if len(H):  # neighbouring nodes of the same passes are one hypothesis
             o = np.argsort(-S[:, 0])
             H, S = H[o], S[o]
             tr = np.where(H >= 0, n.track[H], -1)
             when = np.where(H >= 0, n.t[H] // 60, -1).astype(np.int64)
-            key = np.c_[tr, when, S[:, 1]]
-            _, first = np.unique(key, axis=0, return_index=True)
+            spot = np.round(S[:, 2:] * [6371008.8, 6371008.8 * 0.78] / 300).astype(np.int64)
+            _, first = np.unique(np.c_[tr, when, spot], axis=0, return_index=True)
             H, S = H[np.sort(first)], S[np.sort(first)]
         self.hyp = H
-        self.lw, self.start, self.lat, self.lon = S[:, 0], S[:, 2], S[:, 3], S[:, 4]
+        self.lw, self.start, self.lat, self.lon = S[:, 0], S[:, 1], S[:, 2], S[:, 3]
         return self._reset()
 
     def _reset(self):
