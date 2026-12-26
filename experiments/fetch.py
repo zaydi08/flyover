@@ -10,6 +10,7 @@ import gzip
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -23,8 +24,22 @@ DAY = "https://github.com/adsblol/globe_history_{y}/releases/download/{t}/{t}.ta
 DEM = "https://copernicus-dem-90m.s3.amazonaws.com/{n}/{n}.tif"
 
 
+def open_url(url: str, tries=6):
+    """urlopen that waits out busy servers. A 404 is raised straight away."""
+    for n in range(tries):
+        try:
+            return urllib.request.urlopen(url, timeout=120)
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 504) or n == tries - 1:
+                raise
+        except urllib.error.URLError:
+            if n == tries - 1:
+                raise
+        time.sleep(5 * 2**n)
+
+
 def get(url: str) -> bytes:
-    with urllib.request.urlopen(url) as r:
+    with open_url(url) as r:
         return r.read()
 
 
@@ -65,13 +80,18 @@ def day(d: str, data: Path, classes: str):
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     for s in ("aa", "ab", "ac", "ad"):
         try:
-            r = urllib.request.urlopen(DAY.format(y=d[:4], t=tag, s=s))
+            r = open_url(DAY.format(y=d[:4], t=tag, s=s))
         except urllib.error.HTTPError as e:
             if e.code == 404 and s != "aa":
                 break
             raise
+        left = int(r.headers["Content-Length"])
         while chunk := r.read(1 << 20):
             p.stdin.write(chunk)
+            left -= len(chunk)
+        if left:  # a dropped connection looks like a normal end of file
+            p.kill()
+            raise SystemExit(f"download of {tag}.tar.{s} stopped {left} bytes early")
     p.stdin.close()
     if p.wait():
         raise SystemExit(f"could not read {d}")
