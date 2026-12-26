@@ -6,12 +6,28 @@ import threading
 from functools import cached_property
 
 import numpy as np
+from scipy.signal import resample_poly
 
+from . import audible as _audible
 from . import cuts as _cuts
+from . import ripple as _ripple
 from . import spectrogram as _spec
+from . import tones as _tones
 from .extract import AudioError, load
 from .measure import curve_to_event
 from .trace import Box, Curve, trace_box
+
+LOW_RATE = 4000  # Hz, for propeller tones. All below 1 kHz, and much faster than the full rate.
+JET_HZ = 700.0  # a box that starts above this is taken as a jet, if it doesn't say
+JET_BAND_HZ = 1000.0  # where the traced band is drawn when the plane is closest
+
+
+def _measures(curve: Curve) -> bool:
+    try:
+        curve_to_event(curve, "jet")
+    except AudioError:
+        return False
+    return True
 
 
 class AudioSession:
@@ -32,8 +48,25 @@ class AudioSession:
         return self._cuts
 
     @cached_property
+    def _low(self) -> np.ndarray:
+        r = self.recording
+        if r.rate == LOW_RATE:
+            return r.samples
+        # A few minutes at a time, so memory stays flat. Each piece is a whole number of steps.
+        step, g = 300 * r.rate, np.gcd(r.rate, LOW_RATE)
+        edge = r.rate  # overlap, cut off again, so the filter has no seams
+        out = []
+        for a in range(0, len(r.samples), step):
+            lead = min(a, edge)
+            y = resample_poly(r.samples[a - lead : a + step + edge], LOW_RATE // g, r.rate // g)
+            skip = lead * LOW_RATE // r.rate
+            n = int(np.ceil(min(step, len(r.samples) - a) * LOW_RATE / r.rate))
+            out.append(y[skip : skip + n])
+        return np.concatenate(out).astype(np.float32) if out else np.zeros(0, np.float32)
+
+    @cached_property
     def _lines(self) -> np.ndarray:
-        return _spec.steady_lines(self.recording.samples, self.recording.rate)
+        return _spec.steady_lines(self._low, LOW_RATE)
 
     def info(self) -> dict:
         i = self.recording.info
@@ -86,7 +119,7 @@ class AudioSession:
 
         Warns about cuts inside the box once cuts() has run. It never waits for that, which can take minutes.
         """
-        curve = trace_box(self.recording.samples, self.recording.rate, box, self._lines)
+        curve = trace_box(self._low, LOW_RATE, box, self._lines)
         inside = [c.time_s for c in self._cuts or () if box.t0 < c.time_s < box.t1]
         if curve.ok and inside:
             at = ", ".join(f"{t:.1f} s" for t in inside)
@@ -102,32 +135,92 @@ class AudioSession:
 
         Show every one for the user to accept, never send them straight to the search. An empty
         list does not mean there is no plane: about two thirds of small piston planes that a person
-        could hear were missed, so keep the hand-drawn box within reach.
+        could hear were missed, and so were most jets beyond 3 km.
+
+        "kind" says how the plane was found: "propeller" from thin low tones, "jet" from broad tones
+        above 500 Hz or from the ripple of its ground echo. Loud propeller planes can be found
+        those ways too, so "jet" is not proof of one.
         """
         from .detect import find_flyovers  # loads the compiler, so not before it is needed
 
         r = self.recording
+        found = [
+            (p.time_s, p.confidence, "propeller", p.boxes[0], p.distance / p.speed)
+            for p in find_flyovers(self._low, LOW_RATE, self._lines)
+        ]
+        # The same plane can be found several ways. Propeller tones say most, then a jet's, then the ripple.
+        for p in self._whines:
+            if _measures(p.curve) and all(abs(p.time_s - t) > max(tau, 10) for t, _, _, _, tau in found):
+                found.append((p.time_s, p.confidence, "jet", self._whine_box(p), p.tau))
+        tones = list(found)
+        for p in _ripple.find_ripples(r.samples, r.rate):
+            if all(abs(p.time_s - t) > max(1.5 * tau, 20) for t, _, _, _, tau in tones):
+                found.append((p.time_s, p.confidence, "jet", self._ripple_box(p), p.tau))
+        found.sort(key=lambda f: f[0])
         return [
             {
-                "time_s": p.time_s,
-                "confidence": p.confidence,
+                "time_s": time,
+                "confidence": confidence,
+                "kind": kind,
                 "box": {
                     "id": f"auto-{n}",
-                    "t_start_s": p.boxes[0].t0,
-                    "t_end_s": p.boxes[0].t1,
-                    "f_low_hz": p.boxes[0].f0,
-                    "f_high_hz": p.boxes[0].f1,
+                    "kind": kind,
+                    "t_start_s": box.t0,
+                    "t_end_s": box.t1,
+                    "f_low_hz": box.f0,
+                    "f_high_hz": box.f1,
                 },
             }
-            for n, p in enumerate(find_flyovers(r.samples, r.rate, self._lines), 1)
+            for n, (time, confidence, kind, box, _) in enumerate(found, 1)
         ]
 
+    @cached_property
+    def _whines(self) -> list[_tones.Whine]:
+        return _tones.find_whines(self.recording.samples, self.recording.rate)
+
+    def _whine_box(self, p: _tones.Whine) -> Box:
+        c = p.curve
+        a, b = max(c.times[0] - 2, 0.0), min(c.times[-1] + 2, self.duration_s)
+        return Box(float(a), float(b), float(c.freqs.min() * 0.95), float(c.freqs.max() * 1.05))
+
+    def _ripple_box(self, p: _ripple.Ripple) -> Box:
+        side = _ripple.REACH_TAU * p.tau
+        a, b = max(p.time_s - side, 0.0), min(p.time_s + side, self.duration_s)
+        top = float(p.band(np.array([a, b]), JET_BAND_HZ).max())
+        return Box(a, b, JET_BAND_HZ * 0.95, top * 1.05)
+
+    def jet_curve(self, box: Box) -> Curve:
+        """The falling tone of a jet's engines, or else one band of the ripple through its roar.
+
+        For the ripple only the box's times matter, not its pitches.
+        """
+        r = self.recording
+        for w in self._whines:
+            if box.t0 <= w.time_s <= box.t1 and box.f0 <= w.f0 <= box.f1 and _measures(w.curve):
+                return w.curve
+        p = _ripple.measure(r.samples, r.rate, box.t0, box.t1)
+        if p is None:
+            return Curve(False, "No jet pattern in this box.")
+        a, b = max(box.t0, 0.0), min(box.t1, self.duration_s)
+        t = np.linspace(a, b, max(int(b - a), 8))
+        warnings = [] if p.score >= _ripple.POSSIBLE else ["The jet pattern in this box is faint."]
+        f = p.band(t, JET_BAND_HZ)
+        return Curve(True, None, warnings, t, f, 0.05 * f, p.score, _ripple.STEP_S)
+
+    def audible(self) -> dict:
+        """How far off a jet or a propeller plane could have been found, in metres, every 5 s.
+
+        About half the planes passing at that slant distance are found, more when closer.
+        """
+        return _audible.audible(self.recording.samples, self.recording.rate)
+
     def trace(self, box: dict) -> dict:
-        c = self.curve(
-            Box(float(box["t_start_s"]), float(box["t_end_s"]), float(box["f_low_hz"]), float(box["f_high_hz"]))
-        )
+        kind = box.get("kind") or ("jet" if float(box["f_low_hz"]) > JET_HZ else "propeller")
+        area = Box(float(box["t_start_s"]), float(box["t_end_s"]), float(box["f_low_hz"]), float(box["f_high_hz"]))
+        c = self.jet_curve(area) if kind == "jet" else self.curve(area)
         return {
             "id": box.get("id"),
+            "kind": kind,
             "ok": c.ok,
             "error": c.error,
             "warnings": c.warnings,

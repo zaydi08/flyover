@@ -10,7 +10,11 @@ from flyover.audio import AudioError, AudioSession, Box, trace_box
 from flyover.audio import cuts as C
 from flyover.audio import spectrogram as S
 from flyover.audio.extract import find_gaps, load, probe
-from flyover.audio.synth import Pass, add_pass, coloured_noise, noise_density
+from flyover.audio.measure import curve_to_event, to_pass
+from flyover.audio.ripple import Ripple, find_ripples, measure
+from flyover.audio.synth import Pass, add_jet, add_pass, coloured_noise, noise_density
+from flyover.audio.tones import find_whines
+from flyover.audio.trace import Curve
 
 RATE = 4000
 
@@ -353,3 +357,117 @@ def test_very_short_recordings_do_not_crash():
 
     x = np.random.default_rng(16).normal(size=RATE * 3).astype(np.float32)
     assert find_flyovers(x, RATE) == [] and find_flyovers(x[:RATE], RATE) == []
+
+
+FULL = 12000
+
+
+def quiet_with_jet(rng, level_db=6.0):
+    p = Pass(0, 90, 1200, 130)
+    return p, add_jet(coloured_noise(FULL * 260, FULL, rng, slope=0.5), FULL, p, 700, level_db, rng)
+
+
+def test_a_jet_is_found_by_its_ripple_and_measured(tmp_path):
+    p, x = quiet_with_jet(np.random.default_rng(21))
+    s = AudioSession(write_wav(tmp_path / "a.wav", x, FULL))
+    (found,) = s.find_flyovers()
+    assert found["kind"] == "jet" and found["confidence"] == "likely"
+    curve = s.trace(found["box"])
+    assert curve["ok"] and curve["kind"] == "jet"
+    points = Curve(True, None, [], *(np.array([q[k] for q in curve["points"]]) for k in ("t_s", "f_hz", "sigma_hz")))
+    got = curve_to_event(points, "jet")
+    assert abs(got.time_s - p.tca) < 3
+    assert abs(np.log(got.tau / (p.d / p.v))) < 0.25
+
+
+def test_the_ripple_pitch_follows_distance():
+    # Bands must turn where the plane is closest, and nothing is there to be found in the noise alone.
+    p, x = quiet_with_jet(np.random.default_rng(22))
+    got = measure(x, FULL, 100, 160)
+    assert got.band(np.array([p.tca + p.d / p.v]), 1000.0)[0] == pytest.approx(1000 * np.sqrt(2), rel=0.1)
+    assert find_ripples(coloured_noise(FULL * 260, FULL, np.random.default_rng(23)), FULL) == []
+
+
+def test_level_bands_and_sweeps_are_not_jets():
+    rng = np.random.default_rng(24)
+    n = FULL * 200
+    t = np.arange(n) / FULL
+    roar = rng.normal(size=n)
+    machine = roar + np.roll(roar, 9)  # an echo that never changes
+    sweep = np.sin(2 * np.pi * np.cumsum(900 + 400 * np.sin(2 * np.pi * t / 7)) / FULL) * 2 + roar  # siren
+    for x in (machine, sweep):
+        assert find_ripples(x.astype(np.float32), FULL) == []
+
+
+def test_audible_shrinks_with_noise_and_admits_silence(tmp_path):
+    x = coloured_noise(FULL * 1200, FULL, np.random.default_rng(25))
+    x[FULL * 700 : FULL * 1000] *= 4  # 12 dB louder
+    x[FULL * 1190 :] = 0
+    got = AudioSession(write_wav(tmp_path / "a.wav", x, FULL)).audible()
+    assert got["dt_s"] == 5 and len(got["jet"]) == len(got["propeller"]) == 240
+    for kind in ("jet", "propeller"):
+        assert got[kind][170] / got[kind][40] == pytest.approx(0.25, rel=0.15)
+        assert got[kind][-1] is None
+
+
+def test_a_passing_jet_does_not_hide_itself(tmp_path):
+    p, x = quiet_with_jet(np.random.default_rng(27), level_db=15.0)
+    got = AudioSession(write_wav(tmp_path / "a.wav", x, FULL)).audible()["jet"]
+    assert got[int(p.tca / 5)] > 0.6 * got[3]
+
+
+def test_loading_at_the_higher_rate_keeps_low_tones_in_time(tmp_path):
+    x = coloured_noise(FULL * 420, FULL, np.random.default_rng(26))
+    s = AudioSession(write_wav(tmp_path / "a.wav", x, FULL))
+    assert s.recording.rate == FULL and len(s._low) == len(s.recording.samples) // 3
+    from scipy.signal import resample_poly
+
+    whole = resample_poly(s.recording.samples, 1, 3)
+    np.testing.assert_allclose(s._low[: len(whole)], whole, atol=1e-3 * np.abs(whole).max())  # no seam at 300 s
+
+
+def whine(rng, p, width=0.012, level_db=30.0):
+    """A jet's broad engine tone, its pitch jittering by a percent or so, in level noise."""
+    n = FULL * 200
+    x = coloured_noise(n, FULL, rng, slope=0.5)
+    t = np.arange(n) / FULL
+    jitter = np.interp(t, np.arange(0, 201, 0.02), rng.normal(size=10050))
+    f = p.frequency(t) * (1 + width * jitter)
+    amp = np.sqrt(2 * noise_density(x, FULL, p.f0) * 10 ** (level_db / 10)) / np.hypot(1, (t - p.tca) * p.v / p.d)
+    return (x + amp * np.sin(2 * np.pi * np.cumsum(f) / FULL)).astype(np.float32)
+
+
+def test_a_jets_engine_tone_gives_speed_and_distance(tmp_path):
+    p = Pass(1300, 120, 1400, 100)
+    s = AudioSession(write_wav(tmp_path / "a.wav", whine(np.random.default_rng(31), p), FULL))
+    found = [f for f in s.find_flyovers() if f["confidence"] == "likely"]
+    assert [f["kind"] for f in found] == ["jet"]
+    traced = s.trace(found[0]["box"])
+    points = Curve(True, None, [], *(np.array([q[k] for q in traced["points"]]) for k in ("t_s", "f_hz", "sigma_hz")))
+    e = curve_to_event(points, "jet")
+    assert not isinstance(e, Ripple)
+    assert e.v == pytest.approx(p.v, rel=0.12) and e.d == pytest.approx(p.d, rel=0.25)
+    assert abs(e.tca - p.tca - p.d / p.c) < 2
+
+
+def test_level_and_sliding_whines_are_not_jets():
+    rng = np.random.default_rng(32)
+    n = FULL * 200
+    t = np.arange(n) / FULL
+    for f in (1500 + 0 * t, 1500 + 3 * t, 2500 - 4 * t):  # a machine, one speeding up, one slowing down
+        x = coloured_noise(n, FULL, rng, slope=0.5)
+        amp = np.sqrt(2 * noise_density(x, FULL, 1500) * 10**3.0)
+        assert find_whines((x + amp * np.sin(2 * np.pi * np.cumsum(f) / FULL)).astype(np.float32), FULL) == []
+
+
+def test_a_measured_plane_becomes_what_the_search_takes():
+    pytest.importorskip("flyover.everywhere")
+    t = np.linspace(0, 60, 60)
+    fall = Curve(True, None, [], t, Pass(1300, 120, 1400, 30).frequency(t), np.full(60, 1.0))
+    e = curve_to_event(fall, "jet")
+    jet, propeller = to_pass(e, "jet", "likely"), to_pass(e, "propeller", "likely")
+    assert np.exp(jet.ln_v) == pytest.approx(e.v) and np.exp(jet.ln_tau) == pytest.approx(e.d / e.v)
+    assert jet.ln_tau_sd >= 0.17 and jet.confidence == propeller.confidence
+    assert min(np.linalg.eigvalsh(p.cov).min() for p in (jet, propeller)) > 0
+    ripple = to_pass(Ripple(30.0, 12.0, 5.0), "jet", None)
+    assert ripple.ln_v is None and ripple.confidence < jet.confidence
