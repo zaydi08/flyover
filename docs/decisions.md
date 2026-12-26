@@ -29,6 +29,9 @@
 - **Bad straight fits get wider error bars.** Passes whose curve strays from a straight pass were behind nearly
   all lost candidates on the calibration days. The systematic error now grows with that misfit, from 0.6 to 6 times
   the typical variance.
+- **Passes cut off early get wider error bars.** When less than d/v seconds of the curve are heard on either side of
+  closest approach, the systematic variance is doubled. On 700 simulated passes from 24 December, cutting a pass at a
+  quarter of d/v doubled its scaled error at the 90th percentile (from 13 to 29). Added after the M0 run.
 - **Error bars are widened** by 0.6% of the pitch, for small errors in the published path. On the calibration days
   the 90% region held the truth only about 60% of the time without this, and 92% or more with it.
 - **Nuisance terms** solved with each hypothesis: wind, speed of sound, one pitch and one small timing error

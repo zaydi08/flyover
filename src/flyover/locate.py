@@ -44,7 +44,11 @@ class Answer:
 def straight_pass_error(e):
     """Covariance of (tca, v, ln d) including how badly the curve fits a straight pass."""
     misfit = max(e.chi2 / max(len(e.t) - 4, 1) - e.sd**2, 0) / np.mean(e.f) ** 2
-    return e.cov + SYSTEMATIC * np.clip(misfit / 0.0032**2, 0.6, 6.0)
+    scale = np.clip(misfit / 0.0032**2, 0.6, 6.0)
+    seen = min(e.tca - e.t[0], e.t[-1] - e.tca) * e.v / e.d
+    if seen < 1:  # cut off before the pitch settles, so speed and distance are poorly tied down
+        scale *= 2
+    return e.cov + SYSTEMATIC * scale
 
 
 def _prior(when, where, start, lat, lon, slack=0.0, chunk=1 << 20):
