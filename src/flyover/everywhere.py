@@ -460,13 +460,14 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
             H[a, a] = 1 / room**2
         H[2, 2] = 1e-6
         g = -H @ p
+        used = 0
         for j in range(m):
             if who[j] < 0:
                 continue
             f = np.empty((3, 3))
             r = np.empty(3)
             ok = True
-            for a in range(-1, 2):
+            for a in range(-1, 3):
                 q = p.copy()
                 if a >= 0:
                     q[a] += step[a]
@@ -484,8 +485,11 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
                     f[:, a] = (y - base) / step[a]
             if not ok:
                 continue
+            used += 1
             H += f.T @ info[j] @ f
             g += f.T @ info[j] @ r
+        if used == 0:
+            return lat, lon, start, np.full((3, 3), np.nan)
         dp = np.linalg.solve(H, g)
         big = max(np.hypot(dp[0], dp[1]) / 600.0, abs(dp[2]) / 8.0, 1.0)
         p += dp / big
@@ -511,6 +515,8 @@ def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, 
             # one plane alone leaves the place free along its track: hold each start to its own cell
             room = 3000.0 if (who >= 0).sum() > 1 else 0.4 * grid_m
             la, lo, st, cov = _solve_place(lat, lon, s, who, nd, track, obs, info, zargs, room)
+            if np.isnan(cov[0, 0]):  # no matched plane has a closest point near here after all
+                break
             t2, q2, w2 = judge(la, lo, st, *args)
             if t2 < total:
                 la, lo, st, t2, q2, w2 = lat, lon, s, total, silent, who

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from test_locate import FLAT, WORLD, cases, sky
 
-from flyover.everywhere import REACH, C, Pass, Sky, _strip, closest, from_event, scatter, verdict
+from flyover.everywhere import REACH, C, Pass, Sky, _solve_place, _strip, arrays, closest, from_event, scatter, verdict
 from flyover.places import PlaceHint, TimeHint, distance
 from flyover.tracks import EARTH_R
 
@@ -84,3 +84,19 @@ def test_stops_when_asked():
     passes = [from_event(e) for e in events]
     where = PlaceHint(WORLD, lat, lon, 50e3)
     assert Sky(nodes, FLAT).find(passes, 900.0, TimeHint(start, 600), where, stop=lambda: True) is None
+
+
+def test_errors_of_place_and_start_match_the_curvature():
+    nodes, lat, lon, start, events, tracks = next(cases(3, 1))
+    passes = [from_event(e) for e in events]
+    obs, info, _, _ = arrays(passes, 3600.0)
+    nd = (nodes.t, nodes.lat, nodes.lon, nodes.z)
+    who = [np.flatnonzero(nodes.track == k) for k in tracks]
+    at = []
+    for w, p in zip(who, passes, strict=True):
+        far = distance(nodes.lat[w], nodes.lon[w], lat, lon)
+        at.append(w[np.argmin(far)])
+        assert abs(nodes.t[at[-1]] - start - p.tca) < 40
+    la, lo, st, cov = _solve_place(lat, lon, start, np.array(at), nd, nodes.track, obs, info, FLAT.args, 3000.0)
+    assert distance(la, lo, lat, lon) < 500 and abs(st - start) < 5
+    assert 0.1 < cov[2, 2] ** 0.5 < 5 and 10 < cov[0, 0] ** 0.5 < 500
