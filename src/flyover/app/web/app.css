@@ -138,7 +138,7 @@ dt { font-size: 12px; color: var(--muted); }
 #boxes select { width: auto; min-height: 28px; }
 #boxes .empty { padding: 22px; color: var(--muted); }
 #boxes .bad { color: var(--bad); }
-#boxes-area aside { display: grid; gap: 8px; align-content: start; overflow: auto; }
+#boxes-area aside { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; overflow: auto; }
 
 /* ---- result */
 .map-pane { position: relative; }

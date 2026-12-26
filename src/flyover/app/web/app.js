@@ -406,6 +406,7 @@ async function suggestPlanes(recording) {
 }
 function listFinds(finds) {
   if (!finds) return $('#finds').replaceChildren();
+  if (!finds.length && state.recording.duration_s < 12) return $('#finds').replaceChildren(`This recording is ${Math.round(state.recording.duration_s)} seconds long, which is too short to measure a passing plane. Use one that keeps going while the plane comes and goes.`);
   if (!finds.length) return $('#finds').replaceChildren('No plane was found automatically. Faint planes are often missed, so look for a line that slopes down and box it.');
   const rest = (f) => listFinds(finds.filter((x) => x !== f));
   $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), h('ul', { className: 'chips' }, finds.map((f) => {
@@ -443,7 +444,7 @@ function refreshLocate() {
       : !state.request ? 'Finish the time and place first.' : state.estimate?.problem ? state.estimate.problem
         : !good ? 'Box at least one flyover first.' : fetching ? `Flights for ${state.estimate.download_days.join(' and ')} come first${state.estimate.download_bytes ? `, a ${(state.estimate.download_bytes / 1e9).toFixed(1)} GB download` : ''}. About 0.2 GB per day is kept, so the next search of that day starts at once.` : '';
   $('#locate').disabled = !(state.request && (sample || (state.hasEngine && good && !state.estimate?.problem)));
-  $('#locate').textContent = sample ? 'Show the result' : fetching ? 'Download flights and find the spot' : 'Find the spot';
+  $('#locate').textContent = sample ? 'Show the result' : fetching ? 'Get flights and find the spot' : 'Find the spot';
   $('#locate-why').textContent = why;
 }
 
