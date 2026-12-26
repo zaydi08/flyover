@@ -137,13 +137,13 @@ def _batches(stream, size=100):
         yield batch
 
 
-def ingest(stream, types_path, terrain_path, out: Path, workers=4) -> dict:
+def ingest(stream, types_path, terrain_path, out: Path, workers=4, classes="PHJU") -> dict:
     parts, files, bad = [], 0, 0
     with mp.Pool(workers, _init, (types_path, terrain_path)) as pool:
         for n, b, res in pool.imap_unordered(_work, _batches(stream)):
             files += n
             bad += b
-            parts += res
+            parts += [r for r in res if r["cls"] in classes]
     if not parts:
         raise SystemExit(f"read {files} aircraft files, but none came low enough inside the terrain grid: no coverage")
     parts.sort(key=lambda r: r["icao"])
@@ -183,9 +183,10 @@ def main():
     p.add_argument("--types", required=True)
     p.add_argument("--terrain", required=True)
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--classes", default="PHJU", help="propeller, helicopter, jet, unknown")
     p.add_argument("--workers", type=int, default=4)
     a = p.parse_args()
-    print(json.dumps(ingest(sys.stdin.buffer, a.types, a.terrain, a.out, a.workers)))
+    print(json.dumps(ingest(sys.stdin.buffer, a.types, a.terrain, a.out, a.workers, a.classes)))
 
 
 if __name__ == "__main__":
