@@ -1,7 +1,7 @@
 DATA ?= $(HOME)/flyover-data
 PY ?= python3
 
-.PHONY: test lint data m0
+.PHONY: test lint data m0 audio-bench
 test:
 	$(PY) -m pytest -q
 lint:
@@ -11,3 +11,5 @@ data:
 m0:
 	$(PY) experiments/m0.py --data $(DATA) --days 2026-07-15 2026-07-16 --trials 100 --out results/m0/typical.jsonl
 	$(PY) experiments/m0_table.py
+audio-bench:
+	$(PY) experiments/audio_bench.py -n 100

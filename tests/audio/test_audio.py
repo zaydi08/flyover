@@ -1,0 +1,283 @@
+"""All signals here are SIMULATED, with known answers and fixed seeds."""
+
+import subprocess
+import wave
+
+import numpy as np
+import pytest
+
+from flyover.audio import AudioError, AudioSession, Box, trace_box
+from flyover.audio import cuts as C
+from flyover.audio import spectrogram as S
+from flyover.audio.extract import find_gaps, load, probe
+from flyover.audio.synth import Pass, add_pass, coloured_noise, noise_density
+
+RATE = 4000
+
+
+def write_wav(path, x, rate):
+    x = np.clip(x / max(np.abs(x).max(), 1e-9) * 0.5, -1, 1)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate)
+        w.writeframes((x * 32767).astype("<i2").tobytes())
+    return path
+
+
+def ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *map(str, args)], check=True)
+
+
+def add_tone(x, f, snr_db):
+    """A steady tone, snr_db above the noise in a 1 Hz band."""
+    amp = np.sqrt(2 * noise_density(x, RATE, f) * 10 ** (snr_db / 10))
+    return (x + amp * np.sin(2 * np.pi * f * np.arange(len(x)) / RATE)).astype(np.float32)
+
+
+def clicks(rate, seconds, at):
+    x = np.zeros(int(rate * seconds), np.float32)
+    for t in at:
+        n = int(0.02 * rate)
+        i = int(t * rate)
+        x[i : i + n] = np.sin(2 * np.pi * 500 * np.arange(n) / rate)
+    return x
+
+
+def onsets(rec, at):
+    env = np.abs(rec.samples)
+    out = []
+    for t in at:
+        a = int((t - 0.2) * rec.rate)
+        seg = env[a : a + int(0.4 * rec.rate)]
+        out.append(a / rec.rate + np.argmax(seg > 0.3 * seg.max()) / rec.rate)
+    return np.array(out)
+
+
+# --- the simulator itself ---------------------------------------------------
+
+
+def test_synth_solves_the_sound_delay_and_matches_the_doppler_formulas():
+    p = Pass(100, 60, 800, 30)
+    t = np.linspace(0, 200, 200001)
+    te = p.emission_time(t)
+    assert np.allclose(te + np.hypot(p.d, p.v * (te - p.tca)) / p.c, t, atol=1e-9)
+    f = p.frequency(t)
+    assert np.allclose(np.gradient(te, t)[1:-1] * p.f0, f[1:-1], atol=1e-4)
+    far = p.frequency(np.array([-1e5, 1e5]))
+    assert p.c * (far[0] - far[1]) / (far[0] + far[1]) == pytest.approx(p.v, rel=1e-4)
+    # The brief's slope, df/dt = -f0 v^2 / (c d), at the emission-time closest point.
+    k = np.argmin(np.abs(te - p.tca))
+    assert np.gradient(f, t)[k] == pytest.approx(-p.f0 * p.v**2 / (p.c * p.d), rel=1e-3)
+
+
+# --- extraction -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ext,args", [("wav", []), ("m4a", ["-c:a", "aac"]), ("mp3", ["-c:a", "libmp3lame"]), ("ogg", ["-c:a", "libopus"])]
+)
+def test_timing_survives_every_format(tmp_path, ext, args):
+    at = [1.0, 20.0, 59.0]
+    src = write_wav(tmp_path / "a.wav", clicks(48000, 60, at), 48000)
+    out = tmp_path / f"b.{ext}"
+    ffmpeg("-i", src, *args, out)
+    rec = load(out)
+    assert np.abs(onsets(rec, at) - at).max() < 0.03
+    assert find_gaps(out) == []
+
+
+def test_sound_that_starts_after_the_picture_keeps_its_offset(tmp_path):
+    src = write_wav(tmp_path / "a.wav", clicks(48000, 10, [2.0]), 48000)
+    out = tmp_path / "v.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=gray:s=64x64:r=10:d=12",
+        "-itsoffset",
+        "1.5",
+        "-i",
+        src,
+        "-map",
+        "0:v",
+        "-map",
+        "1:a",
+        "-c:a",
+        "aac",
+        out,
+    )
+    assert probe(out).has_video
+    assert abs(onsets(load(out), [3.5])[0] - 3.5) < 0.03
+
+
+def test_a_gap_in_the_file_clock_is_filled_and_reported(tmp_path):
+    src = write_wav(tmp_path / "a.wav", clicks(48000, 20, [5.0, 15.0]), 48000)
+    out = tmp_path / "g.mkv"
+    ffmpeg("-i", src, "-af", "asetpts='PTS+if(gte(T,10),3/TB,0)'", "-c:a", "pcm_s16le", out)
+    (gap,) = find_gaps(out)
+    assert gap.length_s == pytest.approx(3, abs=0.05) and gap.time_s == pytest.approx(10, abs=0.1)
+    assert np.abs(onsets(load(out), [5.0, 18.0]) - [5.0, 18.0]).max() < 0.03
+
+
+def test_metadata_is_read_as_a_suggestion(tmp_path):
+    src = write_wav(tmp_path / "a.wav", clicks(48000, 3, [1.0]), 48000)
+    out = tmp_path / "m.mov"
+    ffmpeg(
+        "-i",
+        src,
+        "-c:a",
+        "aac",
+        "-metadata",
+        "creation_time=2026-12-20T21:00:00Z",
+        "-metadata",
+        "location=+41.8781-087.6298/",
+        out,
+    )
+    info = AudioSession(out).info()
+    assert info["metadata_time"].startswith("2026-12-20T21:00:00")
+    assert info["metadata_location"] == pytest.approx([41.8781, -87.6298], abs=1e-3)
+
+
+def test_unusable_files_give_a_readable_error(tmp_path):
+    (tmp_path / "x.mp4").write_text("not a video")
+    ffmpeg("-f", "lavfi", "-i", "color=s=64x64:d=1", tmp_path / "mute.mp4")
+    for name in ("x.mp4", "mute.mp4", "missing.mp4"):
+        with pytest.raises(AudioError):
+            AudioSession(tmp_path / name)
+
+
+# --- spectrogram ------------------------------------------------------------
+
+
+def test_noise_averages_one_whatever_its_colour_or_loudness():
+    rng = np.random.default_rng(1)
+    x = coloured_noise(RATE * 120, RATE, rng, slope=1.5)
+    x[RATE * 60 :] *= 5
+    s = S.spectrogram(x, RATE, fmin=40)
+    away = np.abs(s.times - 60) > 6
+    for band in ((40, 100), (100, 400), (400, 1000)):
+        sel = (s.freqs >= band[0]) & (s.freqs < band[1])
+        assert s.snr[away][:, sel].mean() == pytest.approx(1, abs=0.12)
+
+
+def test_a_steady_tone_is_not_erased_as_background():
+    rng = np.random.default_rng(2)
+    x = add_tone(coloured_noise(RATE * 60, RATE, rng), 200, 15)
+    s = S.spectrogram(x, RATE)
+    k = np.argmin(np.abs(s.freqs - 200))
+    assert np.median(s.snr[:, k]) > 20
+
+
+def test_steady_lines_finds_hum_but_not_a_plane():
+    rng = np.random.default_rng(3)
+    x = add_tone(coloured_noise(RATE * 300, RATE, rng), 120, 15)
+    x = add_pass(x, RATE, Pass(200, 60, 800, 150), 25)
+    lines = S.steady_lines(x, RATE)
+    assert len(lines) and np.abs(lines - 120).max() < 1.5
+
+
+def test_image_axes_are_exact(tmp_path):
+    t = np.arange(RATE * 40) / RATE
+    x = np.random.default_rng(4).normal(size=len(t)) * 0.01
+    x += np.where((t > 20) & (t < 30), np.sin(2 * np.pi * 300 * t), 0)
+    s = AudioSession(write_wav(tmp_path / "a.wav", x, RATE)).spectrogram(0, 40, 100, 500, 400, 200)
+    im = s["image"].astype(float)
+    assert im.shape == (200, 400) and im.max() == 255
+    row = im[:, 240:260].mean(axis=1).argmax()
+    assert s["f0_hz"] + (row + 0.5) * s["df_hz"] == pytest.approx(300, abs=2)
+    cols = np.flatnonzero(im[row] > 200) * s["dt_s"]
+    assert cols.min() == pytest.approx(20, abs=1) and cols.max() == pytest.approx(30, abs=1)
+
+
+# --- box tracing ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("p", [Pass(90, 55, 600, 60), Pass(180, 70, 1500, 60), Pass(400, 60, 300, 60)])
+def test_trace_follows_the_true_curve(p):
+    rng = np.random.default_rng(5)
+    x = add_pass(coloured_noise(RATE * 120, RATE, rng), RATE, p, 20)
+    t = np.array([35, 95.0])
+    hi, lo = p.frequency(t)
+    c = trace_box(x, RATE, Box(35, 95, lo * 0.97, hi * 1.03))
+    assert c.ok, c.error
+    err = c.freqs - p.frequency(c.times)
+    assert np.median(np.abs(err)) < 0.5
+    assert np.mean(np.abs(err) < 4 * c.sigmas) > 0.9
+
+
+def test_noise_and_level_hum_are_refused():
+    rng = np.random.default_rng(6)
+    x = coloured_noise(RATE * 90, RATE, rng)
+    c = trace_box(x, RATE, Box(10, 70, 100, 140))
+    assert not c.ok and c.error
+    c = trace_box(add_tone(x, 120, 15), RATE, Box(10, 70, 100, 140))
+    assert not c.ok and "level" in c.error
+
+
+def test_tiny_and_outside_boxes_are_refused():
+    x = np.random.default_rng(7).normal(size=RATE * 30).astype(np.float32)
+    assert not trace_box(x, RATE, Box(5, 6, 100, 140)).ok
+    assert not trace_box(x, RATE, Box(50, 90, 100, 140)).ok
+
+
+def test_box_becomes_a_measured_flyover(tmp_path):
+    p = Pass(120, 60, 900, 60)
+    x = add_pass(coloured_noise(RATE * 120, RATE, np.random.default_rng(11)), RATE, p, 20)
+    s = AudioSession(write_wav(tmp_path / "a.wav", x, RATE))
+    e = s.event(Box(20, 105, 95, 150))
+    assert e.v == pytest.approx(p.v, rel=0.03)
+    assert e.d == pytest.approx(p.d, rel=0.05)
+    assert e.tca == pytest.approx(p.tca + p.d / p.c, abs=0.2)  # the search uses arrival time
+    out = s.trace({"id": 7, "t_start_s": 20, "t_end_s": 105, "f_low_hz": 95, "f_high_hz": 150})
+    assert out["id"] == 7 and out["ok"] and len(out["points"]) > 50
+    with pytest.raises(AudioError):
+        s.event(Box(20, 105, 300, 350))
+
+
+# --- cuts -------------------------------------------------------------------
+
+
+def test_background_change_is_found_and_unedited_noise_is_not(tmp_path):
+    rng = np.random.default_rng(8)
+    a, b = (coloured_noise(16000 * 30, 16000, rng, s) for s in (1.0, 1.0))
+    same = write_wav(tmp_path / "same.wav", a, 16000)
+    cut = write_wav(tmp_path / "cut.wav", np.concatenate([a, b * 2.5]), 16000)
+    assert AudioSession(same).cuts() == []
+    (c,) = AudioSession(cut).cuts()
+    assert c["time_s"] == pytest.approx(30, abs=0.2)
+
+
+def test_slow_swell_is_not_a_cut():
+    rng = np.random.default_rng(9)
+    x = coloured_noise(16000 * 60, 16000, rng)
+    x *= 1 + 3 * np.clip((np.arange(len(x)) / 16000 - 29) / 3, 0, 1).astype(np.float32)
+    assert C.background_steps(C.band_levels([x])) == []
+
+
+def test_hum_phase_jump_reveals_a_matched_background_cut():
+    rng = np.random.default_rng(10)
+    t = np.arange(RATE * 60) / RATE
+    hum = np.sin(2 * np.pi * 60.01 * t)
+    cut = np.where(t < 30, hum, np.sin(2 * np.pi * 60.01 * t + 2.0))
+    noise = coloured_noise(len(t), RATE, rng)
+    assert C.hum_breaks((noise + hum).astype(np.float32), RATE) == []
+    (c,) = C.hum_breaks((noise + cut).astype(np.float32), RATE)
+    assert c.time_s == pytest.approx(30, abs=0.5)
+
+
+def test_scene_change_in_video(tmp_path):
+    out = tmp_path / "v.mp4"
+    ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=10:d=5",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=white:s=64x64:r=10:d=5",
+        "-filter_complex",
+        "[0][1]concat=n=2:v=1",
+        out,
+    )
+    (c,) = C.scene_changes(out)
+    assert c.time_s == pytest.approx(5, abs=0.2)
