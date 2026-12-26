@@ -6,7 +6,9 @@
   possible, nothing paid. This replaces Docker Compose, FastAPI and Postgres from the original plan. A local
   app needs no server, so jobs run in a background process and state lives in local files.
 - **Unsigned app.** Users allow it once with Open Anyway. No paid Apple membership.
-- **Processed flight days are small.** One adsb.lol day is 2.8 to 4.1 GB to download. Keeping only points over
+- **Processed flight days are small, and published daily.** Approved by Zayd on 2026-12-26: a daily GitHub job turns each
+  adsb.lol day into one file on the `flight-days` release, without jets (54 and 201 MB on two days measured).
+  Older dates need a manual run. One adsb.lol day is 2.8 to 4.1 GB to download. Keeping only points over
   the contiguous US below 5,500 m above ground leaves 190 to 318 MB.
 
 ## Data

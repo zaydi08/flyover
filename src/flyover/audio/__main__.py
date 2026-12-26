@@ -1,4 +1,4 @@
-"""python -m flyover.audio info|cuts|trace FILE"""
+"""python -m flyover.audio info|cuts|find_flyovers|trace FILE"""
 
 import argparse
 import json
@@ -11,7 +11,7 @@ from .session import AudioSession
 def main() -> int:
     p = argparse.ArgumentParser(prog="python -m flyover.audio")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("info", "cuts"):
+    for name in ("info", "cuts", "find_flyovers"):
         sub.add_parser(name).add_argument("file")
     t = sub.add_parser("trace", help="trace the curve inside a box")
     t.add_argument("file")

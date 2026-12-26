@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flyover</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The only outside address this page may contact is the street map. pywebview needs unsafe-eval. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tiles.openfreemap.org; connect-src 'self' https://tiles.openfreemap.org; worker-src 'self' blob:">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<nav id="rail" aria-label="Steps">
+  <h1>Flyover</h1>
+  <ol>
+    <li><button data-step="recording" aria-current="step"><b>Recording</b><small id="sum-recording">None open</small></button></li>
+    <li><button data-step="hints" disabled><b>Time and place</b><small id="sum-hints"></small></button></li>
+    <li><button data-step="flyovers" disabled><b>Flyovers</b><small id="sum-flyovers"></small></button></li>
+    <li><button data-step="result" disabled><b>Result</b><small id="sum-result"></small></button></li>
+  </ol>
+  <div id="sample-note" hidden><b>Simulated sample</b> The flights are real, from Dec 23, 2026. The listener and the sound are made up, and the spot is what Flyover found.</div>
+</nav>
+
+<main>
+<div id="notice" role="alert" hidden><span></span><button type="button" class="plain">Dismiss</button></div>
+
+<section id="recording" class="screen narrow">
+  <h2>Find where a recording was made</h2>
+  <p class="lead">Flyover listens for planes in the background and compares how their pitch falls with past flight tracks.</p>
+  <label class="check" id="permission-row"><input type="checkbox" id="permission">
+    <span>I made this recording or have permission to analyze it.</span></label>
+  <div id="drop">
+    <p>Drop a video or audio file here</p>
+    <button type="button" id="choose" class="primary" disabled>Choose a file</button>
+    <small>It stays on this computer. Flyover reads it in place and keeps no copy.</small>
+  </div>
+  <h3>Or open a sample</h3>
+  <ul id="samples"></ul>
+</section>
+
+<section id="hints" class="screen split" hidden>
+  <form id="hint-form" class="pane" novalidate>
+    <h2>When and where, roughly</h2>
+    <div id="suggestions"></div>
+    <fieldset>
+      <legend>Time</legend>
+      <div class="segments" id="time-mode">
+        <label><input type="radio" name="time-mode" value="rough" checked><span>Rough time</span></label>
+        <label><input type="radio" name="time-mode" value="exact"><span>Exact start</span></label>
+        <label><input type="radio" name="time-mode" value="day"><span>Only the day</span></label>
+        <label><input type="radio" name="time-mode" value="upload"><span>Upload time</span></label>
+      </div>
+      <div class="row">
+        <label class="field">Date<input type="date" id="date"></label>
+        <label class="field" data-for="rough exact upload"><span id="time-label">Around</span><input type="time" id="time"></label>
+        <label class="field" data-for="rough">Give or take<select id="width">
+          <option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option>
+          <option value="30">30 minutes</option><option value="60">1 hour</option><option value="120" selected>2 hours</option>
+          <option value="240">4 hours</option><option value="360">6 hours</option><option value="720">12 hours</option></select></label>
+        <label class="field" data-for="upload">Oldest it could be<select id="oldest">
+          <option value="1">1 hour before</option><option value="3">3 hours before</option><option value="6" selected>6 hours before</option>
+          <option value="12">12 hours before</option><option value="24">1 day before</option><option value="72">3 days before</option>
+          <option value="168">1 week before</option></select></label>
+      </div>
+      <p class="error" data-error="date time width oldest"></p>
+    </fieldset>
+    <fieldset>
+      <legend>Place</legend>
+      <div class="segments" id="place-mode">
+        <label><input type="radio" name="place-mode" value="near" checked><span>Near a place</span></label>
+        <label><input type="radio" name="place-mode" value="state"><span>State</span></label>
+        <label><input type="radio" name="place-mode" value="country"><span>USA</span></label>
+        <label><input type="radio" name="place-mode" value="unknown"><span>No idea</span></label>
+      </div>
+      <div class="row" data-for="near">
+        <div class="field grow"><label for="place">City, or latitude and longitude</label>
+          <input type="text" id="place" role="combobox" aria-expanded="false" aria-controls="place-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Chicago, IL">
+          <ul id="place-list" role="listbox" hidden></ul></div>
+        <label class="field">Within<select id="radius">
+          <option value="10">10 km</option><option value="25">25 km</option><option value="50" selected>50 km</option>
+          <option value="100">100 km</option><option value="200">200 km</option><option value="400">400 km</option></select></label>
+      </div>
+      <div data-for="state">
+        <label class="field">Add a state<select id="state"><option value="">Choose</option></select></label>
+        <ul id="chosen-states" class="chips"></ul>
+      </div>
+      <div data-for="country" class="row">
+        <label class="check"><input type="checkbox" id="alaska"><span>Include Alaska</span></label>
+        <label class="check"><input type="checkbox" id="hawaii"><span>Include Hawaii</span></label>
+      </div>
+      <p class="error" data-error="place radius state"></p>
+    </fieldset>
+    <fieldset id="zone-row" hidden>
+      <legend>Time zone</legend>
+      <p id="zone-why"></p>
+      <label class="field"><span class="sr">Time zone</span><select id="zone"></select></label>
+      <p class="error" data-error="zone"></p>
+    </fieldset>
+  </form>
+  <div class="pane fill">
+    <div id="area-map" class="map" aria-label="Map of the search area"></div>
+    <div id="size">
+      <dl>
+        <div><dt>Area</dt><dd id="size-area">–</dd></div>
+        <div><dt>Time span</dt><dd id="size-hours">–</dd></div>
+        <div><dt>Possible aircraft</dt><dd id="size-aircraft">–</dd></div>
+        <div><dt>Search time</dt><dd id="size-run">–</dd></div>
+        <div><dt>Flight data</dt><dd id="size-data">–</dd></div>
+      </dl>
+      <p id="data-problem" class="error" role="status"></p>
+      <p id="saving"></p>
+      <p id="outlook"></p>
+      <button type="button" id="to-flyovers" class="primary" disabled>Continue to flyovers</button>
+    </div>
+  </div>
+</section>
+
+<section id="flyovers" class="screen stack" hidden>
+  <header>
+    <div><h2>Box each flyover</h2>
+      <p>Drag around a line that slopes down from left to right. That fall in pitch is a plane passing.</p></div>
+    <div class="tools">
+      <label class="field inline">Up to<select id="fmax"><option value="250">250 Hz</option><option value="500">500 Hz</option><option value="0" selected>All</option></select></label>
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button><button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="zoom-fit">Whole recording</button>
+      <button type="button" id="add-cut" aria-pressed="false">Mark a cut</button>
+    </div>
+  </header>
+  <div id="gram-wrap"><canvas id="gram" tabindex="0" role="application" aria-label="Spectrogram. Drag to draw a box. Arrow keys move the selected box, Delete removes it."></canvas>
+    <canvas id="overview" aria-hidden="true"></canvas><output id="readout"></output></div>
+  <div id="boxes-area">
+    <div><div id="finds" role="status"></div><div id="boxes"></div></div>
+    <aside>
+      <label class="field">Is this one unedited recording?<select id="unedited"><option value="">Not sure</option><option value="yes">Yes, no cuts</option><option value="no">No, it was edited</option></select></label>
+      <p class="hint">A cut breaks the timing between planes, which is the strongest clue.</p>
+      <ul id="cuts" class="chips"></ul>
+      <button type="button" id="locate" class="primary">Find the spot</button>
+      <p id="locate-why" class="hint"></p>
+    </aside>
+  </div>
+</section>
+
+<section id="result" class="screen split wide-right" hidden>
+  <div class="pane fill map-pane">
+    <div id="result-map" class="map" aria-label="Map of likely spots"></div>
+    <div id="map-tools">
+      <div class="segments small" id="region-filter">
+        <label><input type="radio" name="region" value="1" checked><span>All</span></label>
+        <label><input type="radio" name="region" value="0.9"><span>90% region</span></label>
+        <label><input type="radio" name="region" value="0.5"><span>50% region</span></label>
+      </div>
+    </div>
+    <div id="legend"><span>Less likely</span><i></i><span>Most likely</span></div>
+  </div>
+  <div class="pane" id="findings" tabindex="-1"></div>
+</section>
+
+<div id="busy" hidden><div><p id="stage" role="status">Searching past flights</p><progress max="1"></progress><button type="button" id="cancel">Cancel</button></div></div>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -45,7 +45,10 @@ recording was used.** Each cell says how often the true spot came first, within 
 | | ± 6 h | works, 100% | works, 100% | works, 95% |
 
 Expect real recordings to do worse. These runs assume every plane heard is in the flight data, the curves are
-clean, and the listener is within about 3 km of propeller traffic. Trials, error ranges and region sizes are in
+clean, and the listener is within about 3 km of propeller traffic. When each plane had a 20% chance of being absent
+from the data (± 30 min), the true spot came first in 56 to 64% of two-flyover recordings and 84% of three-flyover
+ones. With two flyovers and one plane absent it was never first, and the 90% region held the truth only 29 to 43% of
+the time ([stress checks](results/m0/checks/table.md)). Trials, error ranges and region sizes are in
 [results/m0/table.md](results/m0/table.md); the rules are in [docs/decisions.md](docs/decisions.md).
 
 ## Use it responsibly

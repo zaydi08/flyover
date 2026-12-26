@@ -9,4 +9,6 @@ build/
 dist/
 data/
 *.parquet
+!tests/data/
+!tests/data/**
 *.log

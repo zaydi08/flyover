@@ -90,6 +90,31 @@ class AudioSession:
         """The flyover in this box, measured and ready for the search."""
         return curve_to_event(self.curve(box))
 
+    def find_flyovers(self) -> list[dict]:
+        """Planes found without help. Slower than the rest, so call it in the background.
+
+        Show every one for the user to accept, never send them straight to the search. An empty
+        list does not mean there is no plane: about two thirds of small piston planes that a person
+        could hear were missed, so keep the hand-drawn box within reach.
+        """
+        from .detect import find_flyovers  # loads the compiler, so not before it is needed
+
+        r = self.recording
+        return [
+            {
+                "time_s": p.time_s,
+                "confidence": p.confidence,
+                "box": {
+                    "id": f"auto-{n}",
+                    "t_start_s": p.boxes[0].t0,
+                    "t_end_s": p.boxes[0].t1,
+                    "f_low_hz": p.boxes[0].f0,
+                    "f_high_hz": p.boxes[0].f1,
+                },
+            }
+            for n, p in enumerate(find_flyovers(r.samples, r.rate, self._lines), 1)
+        ]
+
     def trace(self, box: dict) -> dict:
         c = self.curve(
             Box(float(box["t_start_s"]), float(box["t_end_s"]), float(box["f_low_hz"]), float(box["f_high_hz"]))
