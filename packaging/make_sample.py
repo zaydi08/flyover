@@ -146,8 +146,8 @@ def case(seed, k, half_min, nodes, terrain, pool):
 
 def make(name, title, *what):
     request, flyovers, spot, stored, image = case(*what)
-    result = api.locate(request, flyovers, lambda *_: None)
-    result |= {"simulated": True, "true_spot": {"lat": round(spot[0], 5), "lon": round(spot[1], 5)}}
+    result = api.locate(request, flyovers, lambda *_: None, simulated=True)
+    result["true_spot"] = {"lat": round(spot[0], 5), "lon": round(spot[1], 5)}
     result["cells"] = [[round(a, 5), round(b, 5), float(f"{p:.4g}")] for a, b, p in result["cells"]]
     sample = {"title": title, **stored, "n_aircraft": api.estimate(request)["n_aircraft"], "result": result}
     (OUT / f"{name}.gram.gz").write_bytes(gzip.compress((image & 0xF0).tobytes(), 9, mtime=0))
