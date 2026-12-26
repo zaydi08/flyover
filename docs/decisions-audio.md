@@ -243,6 +243,19 @@ CC BY 4.0), compared with adsb.lol tracks. The detector was built while looking 
 - False finds: on three Adelaide streets (AeroSonicDB, tuning side), 26 of 29 finds fell in time labelled as aircraft, which was 12 to
   21% of the hour. Two hours of a Barcelona street gave 11 finds, the strongest scoring 5.0; it has no aircraft labels.
 
+**Held-out test, run once with the finished detector.** Seven new sites, chosen for having at least four tracked aircraft within 4 km
+in the hour, so easier than an average place. Jet and propeller finds together, matched on both time and distance / speed, with one
+clock offset fitted per site. "By luck" is the same count with the finds shifted to random times.
+
+| | Finds | Explained by a tracked aircraft within 4.5 km | By luck, mean (most in 200) |
+|---|---|---|---|
+| 14 sites used for building | 148 | 52 | 20.8 (27) |
+| 7 held-out sites | 66 | 15 | 7.3 (10) |
+
+So the finds carry real information at new places too, but most are explained by no tracked aircraft. Some will be aircraft that adsb.lol
+doesn't have, others false finds; these data can't tell them apart. Only 6 tracked jets passed within 2,750 m at the
+held-out sites, too few for a find rate there.
+
 **"jet" is how it was found, not what it is.** Loud propeller planes leave the ripple too. If both ways find the same plane, the
 propeller tones win because they say more.
 
