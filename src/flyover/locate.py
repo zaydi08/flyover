@@ -1,0 +1,274 @@
+"""Put the pieces together: from measured flyovers and soft hints to a ranked probability map."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+from numba import njit, prange
+
+from . import search as se
+from .places import distance
+from .score import evidence, reference
+from .tracks import STEP, path_about
+
+# How far real passes stray from the straight-pass fit (turns, climbs, wind), as a covariance of
+# (tca, v, ln d). Measured on simulated passes from 23 December 2026, a day M0 does not test on.
+SYSTEMATIC = np.array([[1.3**2, 0, 0], [0, 4.0**2, 0.8 * 4.0 * 0.17], [0, 0.8 * 4.0 * 0.17, 0.17**2]])
+# "Heard, but missing from ADS-B": one such pass every five hours, any speed over a 100 m/s span,
+# any distance over three e-folds.
+LN_MISSING = float(np.log(0.2 / 3600 / 100 / 3))
+LN_UNKNOWN_TYPE = float(np.log(0.3))
+INFLATE = 1.3  # frame noise is widened to cover path and wind errors the model lacks
+BLUR = 40.0  # m, floor on position error
+MAX_EXACT = 500  # expected number of hypotheses scored with exact curves per question
+
+
+@dataclass
+class Answer:
+    lat: np.ndarray  # ranked spots
+    lon: np.ndarray
+    mass: np.ndarray  # posterior probability of each spot
+    node: np.ndarray  # aircraft node matched to each flyover, -1 for none
+    count: np.ndarray  # how many similar spots each entry stands for (1 unless subsampled)
+    area50: float  # km2
+    area90: float
+    nothing: float  # probability left on "no aircraft in the data explains this"
+    level90: float  # probability density (per m2) at the edge of the 90% region
+
+
+def _frames(events):
+    m = max(len(e.t) for e in events)
+    tq, lf = np.zeros((len(events), m)), np.zeros((len(events), m))
+    for i, e in enumerate(events):
+        tq[i, : len(e.t)], lf[i, : len(e.t)] = e.t, np.log(e.f)
+    sd = np.array([INFLATE * e.sd / np.exp(np.mean(np.log(e.f))) for e in events])
+    return tq, lf, np.array([len(e.t) for e in events]), sd
+
+
+@njit(parallel=True, cache=True)
+def _exact(hyp, start, lat, lon, track, nd, tq, lf, nq, sd, lnk, ln_missing, zargs):
+    """Exact-curve log evidence for each row of hyp (node per event, -1 = not in the data)."""
+    out = np.full((len(hyp), 7), np.nan)  # ln evidence, x, y, start correction, cov xx, xy, yy
+    out[:, 0] = -np.inf
+    for r in prange(len(hyp)):
+        ev = np.flatnonzero(hyp[r] >= 0)
+        te, pos = np.zeros((len(ev), 340)), np.zeros((len(ev), 340, 3))
+        npos = np.zeros(len(ev), np.int64)
+        base = 0.0
+        for a, e in enumerate(ev):
+            T, P = path_about(hyp[r, e], track, nd[0], nd[1], nd[2], nd[3], lat[r], lon[r], 28, 20)
+            npos[a] = len(T)
+            te[a, : len(T)] = T - start[r]
+            pos[a, : len(T)] = P
+            base += lnk[e]
+        if npos.min() < 15:
+            continue
+        ok, le, x, y, s, cxx, cxy, cyy, _ = evidence(
+            te, pos, npos, tq[ev], lf[ev], nq[ev], sd[ev], lat[r], lon[r], start[r], 0.0, 0.0, len(ev) > 1, zargs
+        )
+        if ok and np.hypot(x, y) < 4000:
+            out[r] = np.array([le - base + ln_missing * (hyp.shape[1] - len(ev)), x, y, s, cxx, cxy, cyy])
+    return out
+
+
+class Locator:
+    """Holds flight tracks and terrain; build candidates once, then ask with different hints."""
+
+    def __init__(self, nodes, terrain):
+        self.nodes, self.terrain = nodes, terrain
+        n = nodes
+        self.nd = (n.t, n.lat, n.lon, n.z, n.vx, n.vy, n.vz)
+        self.speed = np.sqrt(n.vx**2 + n.vy**2 + n.vz**2)
+
+    def candidates(self, events, t0, t1):
+        """Every tile (one flyover) or multi-aircraft hypothesis for start times in [t0, t1]."""
+        n, k = self.nodes, len(events)
+        cov = [e.cov + SYSTEMATIC for e in events]
+        P = [np.linalg.inv(c) for c in cov]
+        par = [
+            (e.tca, e.v, float(np.log(e.d)), p, float(np.sqrt(c[0, 0])), float(np.sqrt(c[2, 2])))
+            for e, p, c in zip(events, P, cov, strict=True)
+        ]
+        lnorm = [-1.5 * np.log(2 * np.pi) - 0.5 * np.linalg.slogdet(c)[1] for c in cov]
+        idx = [
+            np.flatnonzero(
+                (np.abs(self.speed - e.v) < 2.7 * np.sqrt(c[1, 1])) & (n.t > t0 + e.tca - 30) & (n.t < t1 + e.tca + 5)
+            )
+            for e, c in zip(events, cov, strict=True)
+        ]
+        self.events, self.k = events, k
+        self.tiles = []
+        for j in range(k):
+            # single-tile integrals leave the timing free, so drop that one normalisation term
+            lt = lnorm[j] + 0.5 * np.log(2 * np.pi * cov[j][0, 0])
+            r = se.single_tiles(idx[j], self.nd, par[j][0], par[j][1], par[j][2], P[j], lt, self.terrain.args)
+            r[:, 3] += np.where(n.known[r[:, 0].astype(int)], 0, LN_UNKNOWN_TYPE) + np.log(STEP)
+            self.tiles.append(r)
+        self.hyp = None
+        if k == 1:
+            return self
+        index = [se.build_index(i, n.t, n.lat, n.lon) for i in idx]
+        H, S = [], []
+        for a in range(k):
+            for b in range(a + 1, k):
+                rows = se.pairs(idx[a], self.nd, par[a], par[b], index[b], self.terrain.args)
+                h = np.full((len(rows), k), -1, np.int64)
+                h[:, a], h[:, b] = rows[:, 0], rows[:, 1]
+                lw = -0.5 * rows[:, 3] + lnorm[a] + lnorm[b]
+                miss = np.full(len(rows), k - 2)
+                for c in range(k):
+                    if c in (a, b):
+                        continue
+                    who, chi = se.third(rows, self.nd, par[c], index[c], self.terrain.args)
+                    h[:, c] = who
+                    lw += np.where(who >= 0, -0.5 * chi + lnorm[c], 0)
+                    miss -= who >= 0
+                H.append(h)
+                S.append(np.c_[lw + LN_MISSING * miss, rows[:, 2], rows[:, 4:7]])
+        H, S = np.concatenate(H), np.concatenate(S)
+        if len(H):  # neighbouring tiles of the same passes are one hypothesis
+            o = np.argsort(-S[:, 0])
+            H, S = H[o], S[o]
+            tr = np.where(H >= 0, n.track[H], -1)
+            when = np.where(H >= 0, n.t[H] // 60, -1).astype(np.int64)
+            key = np.c_[tr, when, S[:, 1]]
+            _, first = np.unique(key, axis=0, return_index=True)
+            H, S = H[np.sort(first)], S[np.sort(first)]
+        self.hyp, self.hs = H, S
+        return self
+
+    def _score(self, hyp, start, lat, lon):
+        tq, lf, nq, sd = _frames(self.events)
+        lnk = np.array([reference(e, INFLATE) for e in self.events])
+        r = _exact(hyp, start, lat, lon, self.nodes.track, self.nd, tq, lf, nq, sd, lnk, LN_MISSING, self.terrain.args)
+        known = np.where(hyp >= 0, self.nodes.known[hyp], True)
+        r[:, 0] += LN_UNKNOWN_TYPE * (~known).sum(1)
+        r[~np.isfinite(r[:, 0]), 0] = -np.inf
+        la = lat + np.nan_to_num(r[:, 2]) / 6371008.8
+        lo = lon + np.nan_to_num(r[:, 1]) / 6371008.8 / np.cos(lat)
+        return r, la, lo
+
+    def ask(self, when, where, rng, probe=None):
+        """Posterior for one pair of hints. probe = (lat, lon): also return the density there."""
+        k = self.k
+        one = k == 1
+        if one:
+            T = self.tiles[0]
+            hyp, lw, start = T[:, :1].astype(np.int64), T[:, 3], T[:, 4]
+            lat, lon = T[:, 5], T[:, 6]
+        else:
+            hyp, lw, start = self.hyp, self.hs[:, 0], self.hs[:, 2]
+            lat, lon = self.hs[:, 3], self.hs[:, 4]
+        slack = when.half * 0.02 + 5
+        lp = when.ln(np.where(np.abs(start - when.centre) <= when.half + slack,
+                              np.clip(start, when.centre - when.half, when.centre + when.half), np.inf))  # fmt: skip
+        lp = lp + where.ln(lat, lon)
+        use = np.flatnonzero(np.isfinite(lp))
+        a = lw[use] + lp[use]
+        # Keep every strong hypothesis; keep weaker ones with a known probability and reweight them.
+        q = np.ones(len(use))
+        if len(use) > MAX_EXACT:
+            r = np.exp(0.5 * (a - a.max())) + 1e-6
+            lo_c, hi_c = 0.0, 1e12
+            for _ in range(80):
+                c = np.sqrt(max(lo_c, 1e-12) * hi_c)
+                if np.minimum(1, c * r).sum() > MAX_EXACT:
+                    hi_c = c
+                else:
+                    lo_c = c
+            q = np.minimum(1, c * r)
+        take = rng.random(len(use)) < q
+        use, q = use[take], q[take]
+        res, la, lo = self._score(hyp[use], start[use], lat[use], lon[use])
+        st = start[use] + np.nan_to_num(res[:, 3])
+        edge = np.clip(st, when.centre - when.half, when.centre + when.half)
+        pt = when.ln(edge) - 0.5 * (st - edge) ** 2
+        pp = where.ln(la, lo)
+        le = res[:, 0] + pt + pp + (np.log(STEP) if one else 0)
+        ok = np.isfinite(le)
+        use, q, res, la, lo, le = use[ok], q[ok], res[ok], la[ok], lo[ok], le[ok]
+        C = res[:, 4:7] + np.array([BLUR**2, 0, BLUR**2])
+        # Everything below is relative to `top` to avoid underflow.
+        ln_none = LN_MISSING * k
+        diffuse = []
+        if not one:  # exactly one flyover explained by data, the rest missing
+            for T in self.tiles:
+                p = when.ln(T[:, 4]) + where.ln(T[:, 5], T[:, 6])
+                f = np.isfinite(p)
+                p = p[f] + T[f, 3] + LN_MISSING * (k - 1)
+                diffuse.append((p, STEP * self.speed[T[f, 0].astype(int)] * np.sqrt(2 * np.pi) * T[f, 7]))
+        dl = np.concatenate([d[0] for d in diffuse]) if diffuse else np.empty(0)
+        da = np.concatenate([d[1] for d in diffuse]) if diffuse else np.empty(0)
+        top = max([ln_none, *(x.max() for x in (le, dl) if len(x))])
+        w = np.exp(le - top)
+        dw = np.exp(dl - top)
+        none = np.exp(ln_none - top)
+        total = (w / q).sum() + dw.sum() + none
+        # Region: list (density, probability, area) elements, take the densest first.
+        els = []
+        det = np.sqrt(C[:, 0] * C[:, 2] - C[:, 1] ** 2)
+        if one:
+            i = hyp[use, 0]
+            vx, vy = self.nodes.vx[i], self.nodes.vy[i]
+            vh = np.hypot(vx, vy)
+            nx, ny = vy / vh, -vx / vh
+            s = np.sqrt(C[:, 0] * nx**2 + 2 * C[:, 1] * nx * ny + C[:, 2] * ny**2)
+            for u in np.arange(-2.75, 2.8, 0.5):
+                g = np.exp(-0.5 * u * u) / 2.5066 * 0.5
+                els.append((w * g / (0.5 * s * vh * STEP), w * g / q, 0.5 * s * vh * STEP / q))
+        else:
+            for r0 in np.arange(0, 12, 0.75):
+                g = np.exp(-r0 / 2) - np.exp(-(r0 + 0.75) / 2)
+                area = np.pi * det * 0.75
+                els.append((w * g / area, w * g / q, area / q))
+            els.append((dw / da, dw, da))
+        els.append((np.array([none / where.area]), np.array([none]), np.array([where.area])))
+        den, pr, ar = (np.concatenate([e[j] for e in els]) for j in range(3))
+        o = np.argsort(-den)
+        cp = np.cumsum(pr[o]) / total
+        ca = np.cumsum(ar[o])
+
+        def area(level):
+            j = min(np.searchsorted(cp, level), len(cp) - 1)
+            before = ca[j - 1] if j else 0.0
+            p0 = cp[j - 1] if j else 0.0
+            frac = np.clip((level - p0) / max(cp[j] - p0, 1e-12), 0, 1)
+            return min(before + frac * ar[o][j], where.area) / 1e6, den[o][j]
+
+        a50, _ = area(0.5)
+        a90, lev = area(0.9)
+        order = np.argsort(-(w / (self.speed[hyp[use, 0]] if one else 1)))
+        ans = Answer(
+            la[order], lo[order], (w / total)[order], hyp[use][order], (1 / q)[order], a50, a90, none / total, lev / total
+        )  # fmt: skip
+        if probe is None:
+            return ans
+        # Density at a given point, from every hypothesis near it (not only the sampled ones).
+        near = np.flatnonzero(np.isfinite(lp) & (distance(lat, lon, *probe) < 3000))
+        dens = none / where.area
+        if len(near):
+            r, nla, nlo = self._score(hyp[near], start[near], lat[near], lon[near])
+            st = start[near] + np.nan_to_num(r[:, 3])
+            edge = np.clip(st, when.centre - when.half, when.centre + when.half)
+            l2 = r[:, 0] + when.ln(edge) - 0.5 * (st - edge) ** 2 + where.ln(nla, nlo) + (np.log(STEP) if one else 0)
+            g = np.isfinite(l2)
+            r, nla, nlo, l2 = r[g], nla[g], nlo[g], l2[g]
+            xx, xy, yy = r[:, 4] + BLUR**2, r[:, 5], r[:, 6] + BLUR**2
+            if one:  # tiles are STEP seconds apart along the track; smooth over one tile
+                i = hyp[near, 0][g]
+                xx, xy, yy = (
+                    xx + (2 * self.nodes.vx[i]) ** 2,
+                    xy + 4 * self.nodes.vx[i] * self.nodes.vy[i],
+                    yy + (2 * self.nodes.vy[i]) ** 2,
+                )
+            dx = (probe[1] - nlo) * 6371008.8 * np.cos(probe[0])
+            dy = (probe[0] - nla) * 6371008.8
+            D = xx * yy - xy * xy
+            m = (yy * dx * dx - 2 * xy * dx * dy + xx * dy * dy) / D
+            dens += (np.exp(l2 - top - 0.5 * m) / (2 * np.pi * np.sqrt(D))).sum()
+        if len(dl):
+            T = np.concatenate([T[np.isfinite(when.ln(T[:, 4]) + where.ln(T[:, 5], T[:, 6]))] for T in self.tiles])
+            c = distance(T[:, 5], T[:, 6], *probe) < 400
+            dens += (dw / da)[c].max() if c.any() else 0.0
+        return ans, dens / total

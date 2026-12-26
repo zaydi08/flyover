@@ -1,0 +1,143 @@
+"""M0: does the method work with rough inputs?
+
+Real flight tracks, simulated listeners. For 1, 2 and 3 flyovers and every pair of time and
+place hints, how often does the true spot come first, and how big is the 90% region?
+
+    python experiments/m0.py --data DIR --days 2026-07-15 2026-07-16 --trials 100 --out results/m0/raw.jsonl
+"""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("NUMBA_NUM_THREADS", "1")
+
+import argparse
+import json
+import multiprocessing as mp
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+
+from flyover.locate import Locator
+from flyover.places import PlaceHint, States, TimeHint, distance
+from flyover.sim import SETTINGS, draw_recording
+from flyover.terrain import Terrain
+from flyover.tracks import EARTH_R, load_nodes
+
+TIMES = {"1 min": 60.0, "30 min": 1800.0, "2 h": 7200.0, "6 h": 21600.0}
+PLACES = ["50 km", "state", "contiguous US"]
+NEAR = 1000.0  # m; a spot within this of the truth counts as the true spot
+W: dict = {}
+
+
+def bell(rng):
+    while abs(x := rng.normal(0, 0.5)) > 1:
+        pass
+    return x
+
+
+def setup(data: Path, days):
+    epoch0 = datetime.fromisoformat(days[0]).replace(tzinfo=UTC).timestamp()
+    nodes = load_nodes([data / "tracks" / f"{d}.parquet" for d in days], epoch0)
+    terrain = Terrain.load(data / "aux" / "dem_conus.npz")
+    states = States.from_geojson(data / "aux" / "states.json")
+    agl = nodes.z - terrain(np.degrees(nodes.lat), np.degrees(nodes.lon))
+    W.update(
+        nodes=nodes, terrain=terrain, states=states, loc=Locator(nodes, terrain),
+        pool=np.flatnonzero(nodes.known & (agl > 150) & (agl < 3500)), t_max=86400.0 * len(days),
+    )  # fmt: skip
+
+
+def rank_truth(ans, rec, k):
+    """(rank of the true spot, distance of the first spot). Rank is None if the truth was never a candidate."""
+    if not len(ans.lat):
+        return None, None
+    far = distance(ans.lat, ans.lon, rec.lat, rec.lon)
+    near = far <= NEAR
+    if not near.any():
+        return None, float(far[0])
+    first = int(np.argmax(near))
+    w = ans.count[:first].copy()
+    if k == 1:  # tiles sit 5 s apart along a track; about NEAR / (5 v) of them make one spot
+        w *= np.minimum(1, 5 * W["loc"].speed[ans.node[:first, 0]] / NEAR)
+    return 1 + float(w.sum()), float(far[0])
+
+
+def trial(args):
+    k, seed, setting, missing = args
+    rng = np.random.default_rng([seed, k])
+    t0 = time.time()
+    n, st = W["nodes"], W["states"]
+    margin = 2 * 21600.0
+    rec = draw_recording(
+        n, W["terrain"], W["pool"], k, rng, SETTINGS[setting], margin, W["t_max"] - margin,
+        accept=lambda a, b: st(a, b) >= 0,
+    )  # fmt: skip
+    u = bell(rng)
+    ang, r = rng.uniform(0, 2 * np.pi), 2.0
+    while r > 1:
+        r = rng.rayleigh(0.5)
+    where = {
+        "50 km": PlaceHint(st, rec.lat + r * 5e4 * np.sin(ang) / EARTH_R,
+                           rec.lon + r * 5e4 * np.cos(ang) / EARTH_R / np.cos(rec.lat), 5e4),
+        "state": PlaceHint(st, state=int(st(rec.lat, rec.lon))),
+        "contiguous US": PlaceHint(st),
+    }  # fmt: skip
+    loc = W["loc"]
+    hidden = [i for i in rec.tracks if rng.random() < missing]
+    if hidden:  # these aircraft are not in the flight data the locator sees
+        loc = Locator(n.take(~np.isin(n.track, hidden)), W["terrain"])
+    c = rec.start + u * 21600.0
+    loc.candidates(rec.events, c - 21600.0, c + 21600.0)
+    rows = []
+    for tn, half in TIMES.items():
+        when = TimeHint(rec.start + u * half, half)
+        for pn in PLACES:
+            ans, dens = loc.ask(when, where[pn], rng, (rec.lat, rec.lon))
+            rank, err = rank_truth(ans, rec, k)
+            right = bool(len(ans.lat)) and any(
+                a >= 0 and loc.nodes.track[a] == b for a, b in zip(ans.node[0], rec.tracks, strict=True)
+            )
+            rows.append(
+                dict(flyovers=k, time=tn, place=pn, seed=seed, setting=setting, missing=missing, hidden=len(hidden),
+                     rank=rank, first_km=None if err is None else round(err / 1000, 3), area50=ans.area50,
+                     area90=ans.area90, in90=bool(dens >= ans.level90), nothing=ans.nothing,
+                     top=float(ans.mass[0]) if len(ans.mass) else 0.0, right_plane=right)
+            )  # fmt: skip
+    info = dict(
+        seconds=round(time.time() - t0, 1), redraws=rec.redraws, slant=[round(float(p[1])) for p in rec.true_passes]
+    )
+    return rows, info
+
+
+def run(a):
+    setup(a.data, a.days)
+    jobs = [(k, s, a.setting, a.missing) for s in range(a.first, a.first + a.trials) for k in a.flyovers]
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    with a.out.open("w") as f, mp.get_context("fork").Pool(a.workers) as pool:
+        for i, (rows, info) in enumerate(pool.imap_unordered(trial, jobs)):
+            for r in rows:
+                f.write(json.dumps({**r, "days": a.days}) + "\n")
+            print(i + 1, len(jobs), round(time.time() - t0), rows[0]["flyovers"], info, flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--data", type=Path, required=True)
+    p.add_argument("--days", nargs="+", required=True)
+    p.add_argument("--trials", type=int, default=100)
+    p.add_argument("--first", type=int, default=0, help="first seed")
+    p.add_argument("--flyovers", type=int, nargs="+", default=[1, 2, 3])
+    p.add_argument("--setting", default="typical", choices=list(SETTINGS))
+    p.add_argument("--missing", type=float, default=0.0, help="chance that each heard aircraft is absent from the data")
+    p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--out", type=Path, required=True)
+    run(p.parse_args())
+
+
+if __name__ == "__main__":
+    main()

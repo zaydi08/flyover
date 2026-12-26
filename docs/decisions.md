@@ -1,0 +1,50 @@
+# Decisions and assumptions
+
+## Product
+
+- **Clickable Mac app, not a web app.** Zayd's call on 2026-12-26: Mac first, Windows later, as light as
+  possible, nothing paid. This replaces Docker Compose, FastAPI and Postgres from the original plan. A local
+  app needs no server, so jobs run in a background process and state lives in local files.
+- **Unsigned app.** Users allow it once with Open Anyway. No paid Apple membership.
+- **Processed flight days are small.** One adsb.lol day is 2.8 to 4.1 GB to download. Keeping only points over
+  the contiguous US below 5,500 m above ground leaves 190 to 318 MB.
+
+## Data
+
+- **Vertical datum.** ADS-B geometric altitude is above the WGS84 ellipsoid; terrain is above mean sea level.
+  The difference varies from about -8 to -37 m over the contiguous US. One constant (-30 m) is used, so
+  heights can be off by about 20 m. Fix with a geoid grid before M2.
+- **Terrain** is GLO-90 averaged to 30 arc-seconds (about 900 m) for M0. Fine in flat country, rough in
+  mountains. Use finer terrain around candidates from M2 on.
+- **Track holes** up to 30 s are interpolated; longer ones stay holes.
+- TIS-B and anonymous (`~`) tracks are dropped because they duplicate real aircraft.
+- Aircraft of unknown type are kept with weight 0.3. Helicopters and jets are left out for now.
+
+## Method
+
+- **Two stages.** The straight-pass fit (time, speed, distance) finds candidates. Real passes turn and climb,
+  so its errors are far larger than the fit's own error bars: on 400 simulated passes on 23 December 2026 the
+  spread was 1.2 s, 3.4 m/s and 14%. Speed and distance errors move together (correlation 0.8), and the
+  search uses that. Final scores come from the exact curve along the real path.
+- **Nuisance terms** solved with each hypothesis: wind, speed of sound, one pitch and one small timing error
+  per flyover.
+- **Aircraft missing from the data** are allowed at a cost: one unexplained pass per five hours.
+- **Silence** (step 7) is not used in M0. It can only help, so M0 leaves some accuracy on the table.
+- **Subsampling.** If hints leave more than a few hundred hypotheses, strong ones are always scored and weaker ones
+  are sampled with known probability and reweighted.
+
+## M0 rules, fixed before the test run
+
+- Test days: 15 and 16 July 2026. Tuning and error model: 23 and 24 December 2026. No test-day result is used
+  to change the method.
+- A simulated listener sits up to 3 km to the side of a random known propeller flight, so busy airspace is
+  sampled more often. Hearing chance is 50% at 3 km. Curves that don't fit a clean pass are redrawn, as a user
+  would skip them, and redraws are counted.
+- "First" means the top spot is within 1 km of the truth.
+- **Works**: first in at least 80% of trials and median 90% region at most 10 km².
+  **Shaky**: first in at least 40%. **Fails**: anything else.
+- A rough time of ± X is a bell curve with standard deviation X/2, cut off at ± X. The 50 km circle is the
+  same. State and country are flat. The truth is drawn from the same curves, so hints are honest.
+- Simulated listeners and the locator share the same flight tracks, so M0 cannot show errors from bad or
+  missing tracks except where a run says otherwise. It says whether the idea can work, not how well the
+  app does on real audio.
