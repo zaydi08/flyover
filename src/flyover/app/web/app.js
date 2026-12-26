@@ -369,6 +369,16 @@ async function trace(box) {
   gram.draw(); listBoxes();
 }
 
+/** Why a box can't be searched with, '' if it can, or null while that is being checked. */
+function trouble(box) {
+  const t = gram.traces[box.id];
+  if (!t) return null;
+  if (!t.ok) return t.error;
+  const from = t.points[0][0], to = t.points.at(-1)[0];
+  return $('#unedited').value !== 'yes' && gram.cuts.some((c) => from < c && c < to) ? "Can't be used: there is a cut inside this box. Box one side of it, or remove the cut if it is not real." : '';
+}
+const usable = () => gram.boxes.filter((b) => trouble(b) === '');
+
 let redrawing = false;
 function listBoxes() {
   const names = [...new Set(gram.boxes.map((b) => b.flyover))].sort();
@@ -391,13 +401,13 @@ function listBoxes() {
     },
   });
   const rows = [...gram.boxes].sort((a, b) => a.t_start_s - b.t_start_s).map((box) => {
-    const t = gram.traces[box.id];
+    const bad = trouble(box);
     return h('tr', { className: box.id === gram.selected ? 'selected' : '', onclick: (e) => { if (!e.target.closest('input, select, button')) gram.select(box.id); } },
       h('td', {}, h('select', { 'aria-label': 'Plane', onchange: (e) => { box.flyover = e.target.value; gram.hooks.changed(box); } },
         [...names, free].filter(Boolean).map((n) => h('option', { value: n, selected: n === box.flyover }, n)))),
       h('td', {}, cell(box, 't_start_s', 'Start, seconds', 1), ' to ', cell(box, 't_end_s', 'End, seconds', 1)),
       h('td', {}, cell(box, 'f_low_hz', 'Lowest pitch, Hz', 0), ' to ', cell(box, 'f_high_hz', 'Highest pitch, Hz', 0)),
-      h('td', { className: t && !t.ok ? 'bad' : '' }, !t ? 'Tracing…' : t.ok ? (t.warnings?.[0] ?? (gram.cuts.some((c) => box.t_start_s < c && c < box.t_end_s) ? 'Curve found, but there may be a cut inside this box' : 'Curve found')) : t.error),
+      h('td', { className: bad ? 'bad' : '' }, bad ?? 'Tracing…', bad === '' && (gram.traces[box.id].warnings?.[0] ?? 'Curve found')),
       h('td', {}, h('button', { type: 'button', className: 'plain', onclick: () => gram.remove(box.id) }, 'Remove')));
   });
   redrawing = true;
@@ -430,7 +440,7 @@ async function suggestPlanes(recording) {
 function listFinds(finds) {
   if (!finds) return $('#finds').replaceChildren();
   if (!finds.length && state.recording.duration_s < 12) return $('#finds').replaceChildren(`This recording is ${Math.round(state.recording.duration_s)} seconds long, which is too short to measure a passing plane. Use one that keeps going while the plane comes and goes.`);
-  if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane was heard in this recording. '), 'Flyover compares plane sounds with flight data, so without one it cannot find the spot. Faint planes can be missed: if you see a line that slopes down, box it.');
+  if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed. Jets are mostly missed, because they make a rushing noise rather than a steady tone, and faint planes can be missed too. Without a tone that falls as a plane passes, Flyover cannot find the spot. If you see a line that slopes down, box it.');
   const rest = (f) => listFinds(finds.filter((x) => x !== f));
   $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), h('ul', { className: 'chips' }, finds.map((f) => {
     const { box } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
@@ -444,11 +454,11 @@ function listFinds(finds) {
 function listCuts() {
   $('#cuts').replaceChildren(...gram.cuts.map((t) => h('li', {}, `Cut at ${clock(t)}`,
     h('button', { type: 'button', className: 'plain', 'aria-label': `Remove cut at ${clock(t)}`, onclick: () => { gram.cuts = gram.cuts.filter((c) => c !== t); stale(); listCuts(); } }, '×'))));
-  gram.draw();
+  gram.draw(); listBoxes();
 }
 function cutMode(on) { gram.cutMode = on; $('#add-cut').setAttribute('aria-pressed', String(on)); $('#gram').style.cursor = on ? 'col-resize' : 'crosshair'; }
 $('#add-cut').addEventListener('click', () => cutMode(!gram.cutMode));
-$('#unedited').addEventListener('change', stale);
+$('#unedited').addEventListener('change', () => { stale(); listBoxes(); });
 $('#zoom-in').addEventListener('click', () => {
   const box = gram.boxes.find((b) => b.id === gram.selected);
   if (!box) return gram.zoom(0.6);
@@ -460,12 +470,14 @@ $('#zoom-fit').addEventListener('click', () => gram.show(0, gram.duration));
 $('#fmax').addEventListener('change', (e) => gram.setTop(Number(e.target.value)));
 
 function refreshLocate() {
-  const sample = state.recording?.sample, good = gram.boxes.filter((b) => gram.traces[b.id]?.ok).length;
+  const sample = state.recording?.sample, good = usable().length;
   const fetching = !sample && download(state.estimate);
   const why = sample ? 'This sample was searched in advance with its original boxes, so moving them does not change the result.'
     : !state.hasEngine ? 'The search is still being built, so this recording cannot be located yet.'
       : !state.request ? 'Finish the time and place first.' : state.estimate?.problem ? state.estimate.problem
-        : !good ? 'Box at least one flyover first.' : fetching ? `Flights for ${state.estimate.download_days.join(' and ')} come first${state.estimate.download_bytes ? `, a ${(state.estimate.download_bytes / 1e9).toFixed(1)} GB download` : ''}. Up to 0.3 GB per day is kept, so the next search of that day starts at once.` : '';
+        : !gram.boxes.length ? 'Box at least one flyover first.'
+          : !good ? (gram.boxes.some((b) => trouble(b) === null) ? 'Checking whether the box can be measured.' : 'None of these boxes can be used, so there is nothing to search with. The table says why.')
+            : fetching ? `Flights for ${state.estimate.download_days.join(' and ')} come first${state.estimate.download_bytes ? `, a ${(state.estimate.download_bytes / 1e9).toFixed(1)} GB download` : ''}. Up to 0.3 GB per day is kept, so the next search of that day starts at once.` : '';
   $('#locate').disabled = !(state.request && (sample || (state.hasEngine && good && !state.estimate?.problem)));
   $('#locate').textContent = sample ? 'Show the result' : fetching ? 'Get flights and find the spot' : 'Find the spot';
   $('#locate-why').textContent = why;
@@ -482,7 +494,7 @@ function pace(share, from, since, size) {
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const locate = attempt(async () => {
   const [time, place] = hints();
-  const boxes = gram.boxes.filter((b) => gram.traces[b.id]?.ok).map((b) => ({ ...b, points: gram.traces[b.id].points }));
+  const boxes = usable().map((b) => ({ ...b, points: gram.traces[b.id].points }));
   const unedited = { yes: true, no: false }[$('#unedited').value] ?? null;
   const size = state.estimate?.download_bytes, recording = state.recording;
   if (cutCheck && !unedited) { // the search must know the cuts, unless the person says there are none

@@ -237,12 +237,25 @@ def _each_second(t, f, s):
     return t, f, s
 
 
-def pick_flyovers(flyovers, cuts, unedited):
-    """Fit every box and choose the flyovers to search with. Returns (list of (letter, event), warnings)."""
+def _event(t, f, s):
+    """The measured flyover, or None if the curve can't tell how far away the plane was."""
     from .audio.extract import AudioError
     from .audio.measure import curve_to_event
     from .audio.trace import Curve
 
+    try:
+        return curve_to_event(Curve(True, times=t, freqs=f, sigmas=s))
+    except AudioError:
+        return None
+
+
+def usable(points) -> bool:
+    """Whether the search could use this traced curve, so that a box can be refused as soon as it is drawn."""
+    return bool(points) and _event(*_each_second(*np.array(points, float).T)) is not None
+
+
+def pick_flyovers(flyovers, cuts, unedited):
+    """Fit every box and choose the flyovers to search with. Returns (list of (letter, event), warnings)."""
     best, failed, notes = {}, {}, []
     cuts = [] if unedited else sorted(cuts)
     for box in flyovers:
@@ -251,9 +264,8 @@ def pick_flyovers(flyovers, cuts, unedited):
         if any(t[0] < c < t[-1] for c in cuts):
             failed.setdefault(letter, "it has a cut inside it")
             continue
-        try:
-            event = curve_to_event(Curve(True, times=t, freqs=f, sigmas=s))
-        except AudioError:
+        event = _event(t, f, s)
+        if event is None:
             failed.setdefault(letter, "its curve is too short or too faint to measure")
             continue
         # The same plane may be boxed at several harmonics. Keep the one that pins its distance best.

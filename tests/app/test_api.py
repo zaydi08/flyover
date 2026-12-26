@@ -220,3 +220,13 @@ def test_the_archive_is_used_when_no_ready_made_day_exists(monkeypatch):
     sizes = {"aa": 20, "ab": 5}
     monkeypatch.setattr(flights, "_size", lambda url: sizes.get(url[-2:], 0))
     assert list(flights.source(date(2026, 1, 2)).values()) == [20, 5]
+
+
+def test_a_box_is_judged_by_the_same_fit_as_the_search():
+    whole = SAVED["flyovers"][0]["points"]
+    assert api.usable(whole) is True
+    start = whole[0][0]
+    short = [p for p in whole if p[0] < start + 7]
+    assert api.usable(short) is False and api.usable([]) is False
+    with pytest.raises(flights.FlightError):
+        run(request(), [{**SAVED["flyovers"][0], "points": short}])
