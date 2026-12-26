@@ -17,18 +17,31 @@ from pathlib import Path
 
 import numpy as np
 
+from flyover.audio.measure import to_pass
 from flyover.everywhere import Pass, Sky, verdict
+from flyover.physics import fit_flyby
 from flyover.places import PlaceHint, States, TimeHint, distance
+from flyover.sim import Event
 from flyover.terrain import Terrain
 from flyover.tracks import EARTH_R, load_nodes
 
 
 def read(path):
     d = json.loads(path.read_text())
-    passes = [
-        Pass(p["tca"], p["tca_sd"], p["ln_tau"], p["ln_tau_sd"], p["kind"], confidence=p["confidence"])
-        for p in d["passes"]
-    ]
+    passes = []
+    for p in d["passes"]:
+        if p.get("shape") == "fall":
+            t, f = np.array(p["t"]), np.exp(p["y"])
+            fit = fit_flyby(t, f)
+            if fit is None:
+                continue
+            noise = max(float(np.std(np.diff(f, 2))) / np.sqrt(6), 0.1)
+            e = Event(fit.tca, fit.v, fit.d, fit.cov, fit.info, fit.chi2, t, f, noise)
+            passes.append(to_pass(e, p["kind"], "likely" if p["confidence"] > 0.7 else "possible"))
+        else:
+            passes.append(
+                Pass(p["tca"], p["tca_sd"], p["ln_tau"], p["ln_tau_sd"], p["kind"], confidence=p["confidence"])
+            )
     return datetime.fromisoformat(d["start_utc"]).astimezone(UTC), d["length_s"], passes, d.get("audible")
 
 
