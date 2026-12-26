@@ -40,12 +40,15 @@ GAINS = np.array([0.15, 0.4, 0.8, 1.3])
 MATCH = np.log(np.array([[1.0, 0.02, 0.3, 0.5], [0.4, 1.0, 0.3, 0.5], [1.0, 1.0, 1.0, 1.0]]))
 SOUNDS = {"propeller": 0, "jet": 1}
 QUIET = 1.0  # weight of silence; 1 trusts the hearing model completely
-UNEXPLAINED = 0.65  # share of heard passes expected to have no plane in the flight data
+CONFIDENCE = 0.4  # chance that a heard pass is in the flight data, when the detector doesn't say
 LN_TAU = (2.9, 0.8)  # ln(distance / speed) of passes in general: mean and sd
 LN_V_SPAN = 1.6
+LOW = 0.5  # planes lower in the sky than this (height over distance) are often missed: their silence isn't counted
+ONE_PASS = 40.0  # s, closest points of one plane nearer in time than this are one pass
 BIN = 5.0  # s, step of the hearing distance over time
 TIME_SD = 1.0  # s, wind and timing errors on each closest approach
-MAX_LUCK, MIN_MASS = 0.01, 0.8  # what a match needs before a place is named
+MAX_LUCK, MIN_PLANES, MAX_RADIUS = 0.01, 3, 10e3  # what a match needs before a place is named
+FLOOR_SD = 100.0  # m, error of any spot that the model doesn't know about
 TAU_SD = 0.15  # and on ln(distance / speed)
 
 
@@ -88,10 +91,16 @@ def arrays(passes, length):
     n = len(passes)
     obs, info, ln = np.zeros((n, 3)), np.zeros((n, 3, 3)), np.zeros(n)
     sound = np.array([SOUNDS.get(p.sounds, 2) for p in passes])
-    rate = np.log(max(UNEXPLAINED * n, 0.5) / length)
+    rate = np.log(n / length)
     for i, p in enumerate(passes):
         obs[i, 0], obs[i, 1] = p.tca, p.ln_tau
-        other = rate - 0.5 * ((p.ln_tau - LN_TAU[0]) / LN_TAU[1]) ** 2 - np.log(LN_TAU[1] * np.sqrt(2 * np.pi))
+        sure = np.clip(CONFIDENCE if p.confidence is None else p.confidence, 0.05, 0.9)
+        other = (
+            rate
+            - np.log(sure / (1 - sure))
+            - 0.5 * ((p.ln_tau - LN_TAU[0]) / LN_TAU[1]) ** 2
+            - np.log(LN_TAU[1] * np.sqrt(2 * np.pi))
+        )
         if p.ln_v is None:
             c = np.diag([p.tca_sd**2 + TIME_SD**2, p.ln_tau_sd**2 + TAU_SD**2])
             info[i, :2, :2] = np.linalg.inv(c)
@@ -138,7 +147,7 @@ def closest(i, lat0, lon0, h0, nd, track, walk):
         x1, y1, z1 = (lon[j] - lon0) * cl, (lat[j] - lat0) * EARTH_R, z[j] - h0
         dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
         l2 = dx * dx + dy * dy + dz * dz
-        if l2 <= 0:
+        if l2 <= 100 * (t[j] - t[i]) ** 2:
             return -1, 0.0, 0.0, 0.0
         w = -(x0 * dx + y0 * dy + z0 * dz) / l2
         if w < -0.02 and i > 0 and track[i - 1] == track[i] and t[i] - t[i - 1] <= MAX_GAP:
@@ -169,6 +178,8 @@ def _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach, count, out, zargs, g
     dt = t[j] - t[i]
     speed = np.sqrt(dx * dx + dy * dy + dz * dz) / dt
     n = 0
+    if speed < 10:  # hovering or a stuck position: no closest point to speak of
+        return 0
     r0 = max(int(np.ceil((min(y0, y1) - reach - oy) / gy)), 0)
     r1 = min(int(np.floor((max(y0, y1) + reach - oy) / gy)), ny - 1)
     for r in range(r0, r1 + 1):
@@ -314,11 +325,26 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
             p = prior[q, cell]
             if p > -1e300:
                 k = np.empty(b - a, np.int64)
-                for i in range(a, b):
-                    k[i - a] = cls[int(E[i, 4])]
+                F = np.empty((b - a, 3))
+                who = np.empty(b - a, np.int64)
+                n = 0
+                for i in range(a, b):  # one pass, even if a weaving or circling plane comes closest several times
+                    w = track[int(E[i, 4])]
+                    same = -1
+                    for h in range(n - 1, -1, -1):
+                        if E[i, 1] - F[h, 0] > ONE_PASS:
+                            break
+                        if who[h] == w:
+                            same = h
+                            break
+                    if same < 0:
+                        F[n], k[n], who[n] = E[i, 1:4], cls[int(E[i, 4])], w
+                        n += 1
+                    elif E[i, 2] < F[same, 1]:
+                        F[same, 1:3] = E[i, 2:4]  # keeps the earlier arrival, so entries stay in order
                 for u in range(n_sets):
                     s = _cell(
-                        E[a:b, 1:4], k, sets[u], info, ln, sound, match, hear, t0, t1, length, gain, grid_m, quiet,
+                        F[:n], k[:n], sets[u], info, ln, sound, match, hear, t0, t1, length, gain, grid_m, quiet,
                         best_s,
                     )  # fmt: skip
                     s += p
@@ -336,9 +362,9 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
 
 @njit(cache=True)
 def _around(lat, lon, start, length, L, nd, track, cls, reach, zargs):
-    """All passes a listener here would get during the recording: arrival, distance, speed, node."""
+    """All passes a listener here would get during the recording: arrival, distance, speed, node, height."""
     h0 = elevation(np.degrees(lat), np.degrees(lon), *zargs)
-    out = np.empty((64, 4))
+    out = np.empty((64, 5))
     n = 0
     cl = np.cos(lat) * EARTH_R
     for i in L:
@@ -350,11 +376,20 @@ def _around(lat, lon, start, length, L, nd, track, cls, reach, zargs):
         c, ta, d, v = closest(i, lat, lon, h0, nd, track, 1)
         if c < 0 or d > far or ta < start - 15 or ta > start + length + 15:
             continue
-        if n and out[n - 1, 3] == i - 1 and abs(out[n - 1, 0] - ta) < 1.5:  # same pass seen from both stretches
+        same = -1
+        for q in range(n - 1, -1, -1):  # one pass, even if a weaving or circling plane comes closest several times
+            if track[int(out[q, 3])] != track[i]:
+                break
+            if abs(out[q, 0] - ta) < ONE_PASS:
+                same = q
+                break
+        if same >= 0:
+            if d < out[same, 1]:
+                out[same, 0], out[same, 1], out[same, 2], out[same, 3], out[same, 4] = ta, d, v, i, nd[3][i] - h0
             continue
         if n == len(out):
-            out = np.concatenate((out, np.empty((n, 4))))
-        out[n, 0], out[n, 1], out[n, 2], out[n, 3] = ta, d, v, i
+            out = np.concatenate((out, np.empty((n, 5))))
+        out[n, 0], out[n, 1], out[n, 2], out[n, 3], out[n, 4] = ta, d, v, i, nd[3][i] - h0
         n += 1
     return out[:n]
 
@@ -385,7 +420,7 @@ def judge(
         for i in range(n):
             p = pmax[cls[int(A[i, 3])]] / (1 + (A[i, 1] / (gains[g] * r[i])) ** 2)
             lp[i] = np.log(p)
-            if inside[i]:
+            if inside[i] and A[i, 4] > LOW * A[i, 1]:
                 cost[i] = quiet * np.log(1 - p)
         silences[g] = cost.sum()
         totals[g] = silences[g]
@@ -670,15 +705,30 @@ def chance(found):
     return float(-np.expm1(-np.exp(-(found.score - (x.mean() - 0.5772 * beta)) / beta)))
 
 
-def verdict(found, near=1000.0):
-    """(passed, probability within `near` metres of the first spot, chance of luck, different planes matched)."""
+def spread(found, share=0.8):
+    """Radius in metres around the first spot that holds this share of the probability, inf if none does."""
+    first = found.spots[0]
+    # each spot is a blob, not a point: spread its share over a few distances from its centre
+    far, mass = [], []
+    for x in found.spots:
+        r = distance(x.lat, x.lon, first.lat, first.lon)
+        sd = np.sqrt((x.cov[0, 0] + x.cov[1, 1]) / 2 + FLOOR_SD**2)
+        for q in np.sqrt(-2 * np.log(1 - (np.arange(5) + 0.5) / 5)):  # fifths of a two-dimensional bell
+            far.append(np.hypot(r, q * sd))
+            mass.append(x.mass / 5)
+    o = np.argsort(far)
+    q = np.searchsorted(np.cumsum(np.array(mass)[o]), share)
+    return float(far[o[q]]) if q < len(o) else np.inf
+
+
+def verdict(found):
+    """Judge a result: dict of passed, radius (m, holds 80% of the probability), luck (0 to 1), planes matched."""
     if not found.spots or len(found.shuffled) < 5:
-        return False, 0.0, 1.0, 0
-    s = found.spots[0]
-    mass = sum(x.mass for x in found.spots if distance(x.lat, x.lon, s.lat, s.lon) < near)
-    planes = len({i for i in s.tracks if i >= 0})
-    luck = chance(found)
-    return bool(luck < MAX_LUCK and mass > MIN_MASS and planes >= 2), float(mass), luck, planes
+        return dict(passed=False, radius=np.inf, luck=1.0, planes=0)
+    radius, luck = spread(found), chance(found)
+    planes = len({i for i in found.spots[0].tracks if i >= 0})
+    return dict(passed=bool(luck < MAX_LUCK and planes >= MIN_PLANES and radius <= MAX_RADIUS), radius=radius,
+                luck=luck, planes=planes)  # fmt: skip
 
 
 def scatter(tca, length, rng):

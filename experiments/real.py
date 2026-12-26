@@ -73,10 +73,8 @@ def main():
         near = PlaceHint(states, la + r * np.sin(ang) / EARTH_R, lo + r * np.cos(ang) / EARTH_R / np.cos(la), 5e4)
         for shift in a.shift:
             s = start + timedelta(hours=shift)
-            for minutes in a.minutes:
-                sky, epoch0 = sky_for(a.flights, s, length, minutes * 60, terrain)
-                if sky is None:
-                    continue
+            sky, epoch0 = sky_for(a.flights, s, length, max(a.minutes) * 60, terrain)
+            for minutes in a.minutes if sky else []:
                 for place in a.places:
                     t = time.time()
                     when = TimeHint(s.timestamp() - epoch0, minutes * 60)
@@ -89,14 +87,15 @@ def main():
                         audible=audible if a.audible else None,
                         quiet=a.quiet,
                     )
-                    said, mass, luck, planes = verdict(got)
-                    km = [float(distance(x.lat, x.lon, la, lo)) / 1000 for x in got.spots]
+                    v = verdict(got)
+                    km = np.array([distance(x.lat, x.lon, la, lo) / 1000 for x in got.spots])
+                    share = np.array([x.mass for x in got.spots])
                     row = dict(
-                        recording=rec, heard=len(passes), minutes=minutes, place=place, shift=shift, said=said,
-                        km=round(km[0], 2) if km else None, mass=round(mass, 3), luck=round(luck, 4), planes=planes,
-                        clock=round(got.spots[0].start - when.centre, 1) if km else None, score=round(got.score, 2),
+                        recording=rec, heard=len(passes), minutes=minutes, place=place, shift=shift, said=v["passed"],
+                        km=round(float(km[0]), 2) if len(km) else None,  luck=round(v["luck"], 4), planes=v["planes"],
+                        radius=round(v["radius"] / 1000, 2), clock=round(float(got.spots[0].start - when.centre), 1) if len(km) else None, score=round(got.score, 2),
                         shuffled=[round(x, 1) for x in sorted(got.shuffled)],
-                        true_mass=round(sum(x.mass for x, k in zip(got.spots, km, strict=True) if k < 1), 3),
+                        true_mass=round(float(share[km < 1].sum()), 3),
                         seconds=round(time.time() - t, 1),
                     )  # fmt: skip
                     if a.out:
