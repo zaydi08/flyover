@@ -2,6 +2,7 @@
 
 ## Product
 
+- **Other projects' source may be read, not copied.** Zayd's call on 2026-12-26. Findings: [prior-work.md](prior-work.md).
 - **Clickable Mac app, not a web app.** Zayd's call on 2026-12-26: Mac first, Windows later, as light as
   possible, nothing paid. This replaces Docker Compose, FastAPI and Postgres from the original plan. A local
   app needs no server, so jobs run in a background process and state lives in local files.
