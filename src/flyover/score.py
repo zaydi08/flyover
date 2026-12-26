@@ -23,7 +23,6 @@ def _curve(te, px, py, pz, x, y, h0, wx, wy, c, tq, out):
     """ln(frequency ratio) at arrival times tq, listener at (x, y, h0). Returns False if tq is not covered."""
     n = len(te)
     a = c * c - wx * wx - wy * wy
-    j = 0
     prev = np.nan
     cur = np.nan
     q = 0
@@ -34,6 +33,8 @@ def _curve(te, px, py, pz, x, y, h0, wx, wy, c, tq, out):
         b = dx * wx + dy * wy
         cur = te[i] + (b + np.sqrt(b * b + a * (dx * dx + dy * dy + dz * dz))) / a
         if i > 0:
+            if not cur > prev:  # a path this jumpy is not a real flight
+                return False
             m = 0.5 * (cur + prev)  # ratio dte/dta is centred on the middle of the step
             s = np.log((te[i] - te[i - 1]) / (cur - prev))
             if i > 1:
@@ -44,7 +45,6 @@ def _curve(te, px, py, pz, x, y, h0, wx, wy, c, tq, out):
                     q += 1
             lastm, lasts = m, s
         prev = cur
-        j += 1
     return q == len(tq)
 
 
@@ -79,8 +79,8 @@ def evidence(te, pos, npos, tq, lf, nq, sd, lat0, lon0, start, x, y, free_start,
     base, pert = np.empty(m), np.empty(m)
     J = np.empty((m, 7))
     step = np.array([10.0, 10.0, 0.2, 1.0, 1.0, 1.0])
+    H = np.zeros((n, n))
     fail = (False, -np.inf, x, y, 0.0, 0.0, 0.0, 0.0, 0.0)
-    H = np.empty((n, n))
     g = np.empty(n)
     chi2 = np.inf
     lam = 1e-3
@@ -142,6 +142,8 @@ def evidence(te, pos, npos, tq, lf, nq, sd, lat0, lon0, start, x, y, free_start,
                 cost += prior[v] * q0 * q0
                 g[v] -= prior[v] * q0
                 H[v, v] += prior[v]
+        if np.isnan(cost) or (it == 0 and not cost < best) or not np.isfinite(H.sum()):
+            return fail
         if cost < best:
             done = best - cost < 0.02
             best, bestp = cost, p.copy()
@@ -177,13 +179,12 @@ def evidence(te, pos, npos, tq, lf, nq, sd, lat0, lon0, start, x, y, free_start,
     return True, le, bestp[0], bestp[1], bestp[2], C[0, 0], C[0, 1], C[1, 1], best
 
 
-def reference(event, inflate=1.0):
+def reference(event, sd):
     """ln of the constant that makes the exact-curve and three-number likelihoods comparable.
 
-    It is the straight-pass evidence of the frames under a flat prior on (ln f0, v, ln d, tca).
+    sd: frame noise in Hz. It is the straight-pass evidence of the frames under a flat prior on (ln f0, v, ln d, tca).
     """
-    s = event.sd * inflate
-    info = event.info / s**2
+    info = event.info / sd**2
     f0 = float(np.exp(np.mean(np.log(event.f))))
     info = info * np.outer([f0, 1, 1, 1], [f0, 1, 1, 1])  # d f0 -> d ln f0
-    return -0.5 * event.chi2 / s**2 + 2 * np.log(2 * np.pi) - 0.5 * np.linalg.slogdet(info)[1]
+    return -0.5 * event.chi2 / sd**2 + 2 * np.log(2 * np.pi) - 0.5 * np.linalg.slogdet(info)[1]

@@ -90,22 +90,24 @@ def trial(args):
     hidden = [i for i in rec.tracks if rng.random() < missing]
     if hidden:  # these aircraft are not in the flight data the locator sees
         loc = Locator(n.take(~np.isin(n.track, hidden)), W["terrain"])
-    c = rec.start + u * 21600.0
-    loc.candidates(rec.events, c - 21600.0, c + 21600.0)
+    wide = max(TIMES.values())
+    c = rec.start + u * wide
+    loc.candidates(rec.events, c - wide, c + wide)
     rows = []
     for tn, half in TIMES.items():
         when = TimeHint(rec.start + u * half, half)
         for pn in PLACES:
-            ans, dens = loc.ask(when, where[pn], rng, (rec.lat, rec.lon))
+            ans, dens = loc.ask(when, where[pn], (rec.lat, rec.lon))
             rank, err = rank_truth(ans, rec, k)
             right = bool(len(ans.lat)) and any(
                 a >= 0 and loc.nodes.track[a] == b for a, b in zip(ans.node[0], rec.tracks, strict=True)
             )
             rows.append(
                 dict(flyovers=k, time=tn, place=pn, seed=seed, setting=setting, missing=missing, hidden=len(hidden),
-                     rank=rank, first_km=None if err is None else round(err / 1000, 3), area50=ans.area50,
-                     area90=ans.area90, in90=bool(dens >= ans.level90), nothing=ans.nothing,
-                     top=float(ans.mass[0]) if len(ans.mass) else 0.0, right_plane=right)
+                     rank=rank, first_km=None if err is None else round(err / 1000, 3),
+                     area50=round(float(ans.area50), 4),
+                     area90=round(float(ans.area90), 4), in90=bool(dens >= ans.level90), nothing=float(ans.nothing),
+                     top=round(ans.confidence, 4), right_plane=right)
             )  # fmt: skip
     info = dict(
         seconds=round(time.time() - t0, 1), redraws=rec.redraws, slant=[round(float(p[1])) for p in rec.true_passes]
@@ -114,6 +116,8 @@ def trial(args):
 
 
 def run(a):
+    for t in set(TIMES) - set(a.times):
+        del TIMES[t]
     setup(a.data, a.days)
     jobs = [(k, s, a.setting, a.missing) for s in range(a.first, a.first + a.trials) for k in a.flyovers]
     a.out.parent.mkdir(parents=True, exist_ok=True)
@@ -132,6 +136,7 @@ def main():
     p.add_argument("--trials", type=int, default=100)
     p.add_argument("--first", type=int, default=0, help="first seed")
     p.add_argument("--flyovers", type=int, nargs="+", default=[1, 2, 3])
+    p.add_argument("--times", nargs="+", default=list(TIMES), choices=list(TIMES))
     p.add_argument("--setting", default="typical", choices=list(SETTINGS))
     p.add_argument("--missing", type=float, default=0.0, help="chance that each heard aircraft is absent from the data")
     p.add_argument("--workers", type=int, default=4)

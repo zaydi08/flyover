@@ -174,6 +174,7 @@ def pairs(idx, nd, a, b, index, zargs, limit=22.0, cap=4000000):
     out = np.empty((cap, 7), np.float64)
     n = 0
     buf = np.empty(4096, np.int64)
+    at = np.empty((64, 5))
     for i in idx:
         h0 = z[i] - elevation(np.degrees(lat[i]), np.degrees(lon[i]), *zargs)
         if h0 > hi_a or h0 < 30:
@@ -191,18 +192,21 @@ def pairs(idx, nd, a, b, index, zargs, limit=22.0, cap=4000000):
         g0 = np.sqrt(max(lo_a**2 - h0 * h0, 0.0))
         g1 = np.sqrt(hi_a**2 - h0 * h0)
         ng = max(int((g1 - g0) / 120), 2)
+        ng = min(ng, len(at))
         for side in (-1.0, 1.0):
+            for u in range(ng):  # listener positions across the strip, shared by every partner
+                g = g0 + (u + 0.5) * (g1 - g0) / ng
+                la, lo, d, h = abeam(lat[i], lon[i], z[i], vx[i], vy[i], vz[i], side, g, 0.0, zargs)
+                at[u, 0], at[u, 1], at[u, 2], at[u, 3], at[u, 4] = g, la, lo, d, z[i] - h
             for q in range(m):
                 j = buf[q]
                 best, row = limit, (0.0, 0.0, 0.0)
                 for u in range(ng):
-                    g = g0 + (u + 0.5) * (g1 - g0) / ng
-                    la, lo, d, _ = abeam(lat[i], lon[i], z[i], vx[i], vy[i], vz[i], side, g, 0.0, zargs)
-                    hh = elevation(np.degrees(la), np.degrees(lo), *zargs)
+                    g, la, lo, d, hh = at[u, 0], at[u, 1], at[u, 2], at[u, 3], at[u, 4]
                     s, d2, arr, v2 = closest(j, la, lo, hh, nd)
-                    if abs(s) > 1.5 * STEP or abs(np.log(d2) - db) > 3 * sb + 400 / d2:
+                    if abs(s) > 1.5 * STEP or abs(arr - (t[i] + d / 340 - ta) - tb) > slop + STEP:
                         continue
-                    if abs(arr - (t[i] + d / 340 - ta) - tb) > slop + STEP:
+                    if abs(np.log(d2) - db) > 3 * sb + 400 / d2:
                         continue
                     for w in range(-2, 3):
                         along = w * half / 2.5
