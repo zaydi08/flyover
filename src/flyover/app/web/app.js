@@ -232,7 +232,7 @@ function sizes(answer) {
     e.textContent = value ?? missing;
     e.classList.toggle('unknown', value == null && missing !== '–');
   };
-  if (!answer) { for (const id of ['area', 'hours', 'aircraft', 'run']) put(id); $('#saving').textContent = ''; return; }
+  if (!answer) { for (const id of ['area', 'hours', 'aircraft', 'run']) put(id); $('#saving').textContent = $('#outlook').textContent = ''; return; }
   const { request, estimate, saving } = answer, minutes = request.hours * 60;
   put('area', request.area.area_km2 && `${number(request.area.area_km2)} km²`, 'Everywhere covered');
   put('hours', minutes < 60 ? `${rough(minutes)} min` : `${rough(request.hours)} h`);
@@ -244,6 +244,20 @@ function sizes(answer) {
     ? `Knowing the exact start time would shrink this search the most, about ${number(saving.factor)} times.`
     : `Knowing the place to within 50 km would shrink this search the most, about ${number(saving.factor)} times.`);
   $('#saving').textContent = [...request.warnings, tip].filter(Boolean).join(' ');
+  $('#outlook').textContent = forecast(answer.outlook);
+}
+
+/** The tested verdicts in one sentence, such as "one flyover is usually not enough, two are sometimes enough". */
+function forecast(outlook) {
+  if (!outlook) return '';
+  const words = { works: 'usually enough', shaky: 'sometimes enough', fails: 'usually not enough' }, names = { 1: 'one flyover', 2: 'two', 3: 'three' };
+  const groups = [];
+  for (const [n, verdict] of outlook.verdicts) {
+    if (groups.at(-1)?.verdict === verdict) groups.at(-1).names.push(names[n]); else groups.push({ verdict, names: [names[n]] });
+  }
+  const text = groups.map((g) => `${g.names.join(g.names.length > 2 ? ', ' : ' or ')} ${g.names.length > 1 || g.names[0] !== names[1] ? 'are' : 'is'} ${words[g.verdict]}`).join(', ');
+  const start = outlook.beyond ? 'These hints are wider than anything tested. Even with narrower ones, in simulations, ' : 'In simulations with hints like these, ';
+  return `${start}${text}.`;
 }
 
 for (const e of document.querySelectorAll('#time-mode input, #place-mode input')) e.addEventListener('change', () => { showFields(); check(); });
@@ -530,7 +544,7 @@ const started = call('start').then((info) => {
 }).catch(complain);
 
 /** Used by the packaged app's self-test: walk a sample to its result and report what is on screen. */
-window.flyoverSmoke = async () => {
+window.flyoverSmoke = async (path) => {
   try {
     const info = await started;
     await openSample(info.samples[0].id);
@@ -539,9 +553,17 @@ window.flyoverSmoke = async () => {
     await view.ready;
     await new Promise((resolve) => { if (view.map.loaded()) resolve(); else { view.map.once('idle', resolve); setTimeout(resolve, 15000); } });
     const drawn = await view.inspect(), pins = document.querySelectorAll('.pin').length;
-    return {
+    const report = {
       ok: !$('#result').hidden && $('#notice').hidden && pins > 0 && !!gram.whole && drawn.colors > 10,
       heading: $('#findings h2')?.textContent, pins, streetMap: view.street, map: drawn,
     };
+    if (path) { // then open a real file, which needs the audio tools
+      gram.whole = null;
+      $('#permission').checked = true;
+      await window.flyoverDrop(path);
+      report.file = { seconds: gram.whole?.duration_s, notice: $('#notice').hidden ? null : $('#notice span').textContent };
+      report.ok &&= !!gram.whole;
+    }
+    return report;
   } catch (e) { return { ok: false, error: String(e) }; }
 };

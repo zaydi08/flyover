@@ -2,7 +2,7 @@
 
 python -m flyover.app                 the desktop app
 python -m flyover.app --dev [port]    the same screens in a browser on this computer
-python -m flyover.app --smoke         open the window, check the page works, and quit
+python -m flyover.app --smoke [file]  open the window, walk a sample (and a file) through, and quit
 """
 
 import base64
@@ -13,13 +13,14 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 from .bridge import EXTENSIONS, WEB, Bridge
 
 mimetypes.add_type("text/javascript", ".mjs")  # some Windows registries lack it
 
 
-def run_app(smoke=False):
+def run_app(smoke=False, smoke_file=None):
     import webview
 
     bridge = Bridge(pick_file=lambda: pick())
@@ -60,7 +61,7 @@ def run_app(smoke=False):
             answered.set()
 
         answered = threading.Event()
-        window.evaluate_js("window.flyoverSmoke()", finish)
+        window.evaluate_js(f"window.flyoverSmoke({json.dumps(smoke_file)})", finish)
         answered.wait(60)
         outcome.update(report)
         time.sleep(float(os.environ.get("FLYOVER_SMOKE_HOLD", 0)))  # leaves time for a screenshot
@@ -96,13 +97,23 @@ def run_dev(port):
     app.run(host="127.0.0.1", port=port, quiet=True)
 
 
+def use_bundled_tools():
+    """Point the audio code at the ffmpeg inside the packaged app."""
+    for name in ("ffmpeg", "ffprobe"):
+        tool = Path(getattr(sys, "_MEIPASS", "")) / "bin" / name
+        if getattr(sys, "frozen", False) and tool.is_file():
+            os.environ.setdefault(f"FLYOVER_{name.upper()}", str(tool))
+
+
 def main():
+    use_bundled_tools()
     logging.basicConfig(level=logging.WARNING)
     args = sys.argv[1:]
     if args[:1] == ["--dev"]:
         run_dev(int(args[1]) if len(args) > 1 else 8765)
     else:
-        run_app(smoke="--smoke" in args)
+        smoke = args[:1] == ["--smoke"]
+        run_app(smoke, args[1] if smoke and len(args) > 1 else None)
 
 
 if __name__ == "__main__":

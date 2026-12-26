@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 
 from . import inputs
+from .outlook import outlook
 from .regions import add_regions
 
 WEB = Path(__file__).parent / "web"
@@ -165,14 +166,19 @@ class Bridge:
     def check_hints(self, time, place):
         request = inputs.build_request(time, place)
         if request["needs_zone"]:
-            return {"request": request, "estimate": None, "saving": None}
+            return {"request": request, "estimate": None, "saving": None, "outlook": None}
         estimate = None
         engine = load_engine()
         if self._sample:
             estimate = {"n_aircraft": self._sample["n_aircraft"], "run_seconds": None, "simulated": True}
         elif engine:
             estimate = engine.estimate(request)
-        return {"request": request, "estimate": estimate, "saving": inputs.biggest_saving(request)}
+        return {
+            "request": request,
+            "estimate": estimate,
+            "saving": inputs.biggest_saving(request),
+            "outlook": outlook(request),
+        }
 
     @answer
     def state_shapes(self, codes):

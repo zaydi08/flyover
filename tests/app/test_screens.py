@@ -3,11 +3,15 @@
 FLYOVER_CHROMIUM can point at a browser to use instead of Playwright's own.
 """
 
+import math
 import os
+import shutil
 import socket
+import struct
 import subprocess
 import sys
 import urllib.request
+import wave
 
 import pytest
 
@@ -245,3 +249,23 @@ def test_a_half_ready_app_window_is_waited_for(browser, address):
     page.get_by_text("From the app").wait_for(timeout=3000)
     assert page.locator("#notice").is_hidden()
     page.close()
+
+
+def test_a_real_file_opens_and_offers_a_forecast(page, tmp_path):
+    pytest.importorskip("flyover.audio")
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    path = tmp_path / "tone.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 0.12))) for i in range(8000 * 30)))
+    report = page.evaluate("path => window.flyoverSmoke(path)", str(path))
+    assert report["ok"], report
+    assert report["file"]["seconds"] == pytest.approx(30, abs=0.1)
+    page.fill("#date", "2026-06-14")
+    page.fill("#time", "15:00")
+    page.fill("#place", "Dayton, OH")
+    page.locator("#place-list li").first.click()
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.click("#to-flyovers")
+    assert page.locator("#locate").is_disabled()  # nothing is boxed, so there is nothing to search
