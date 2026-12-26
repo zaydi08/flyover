@@ -24,6 +24,30 @@ implementation, and colsto is not affiliated with this project. Video: [ADD LINK
 - Confidence that is measured, not made up, plus the ability to say "not enough evidence"
 - A benchmark on recordings with known locations
 
+## Can it work? Simulated results (M0)
+
+Real flight tracks from 15 and 16 July 2026, simulated listeners, simulated measurement errors. **No real
+recording was used.** Each cell says how often the true spot came first, within 1 km.
+
+| | | 50 km circle | One state | Contiguous US |
+|---|---|---|---|---|
+| **1 flyover** | ± 1 min | works, 80% | shaky, 64% | fails, 16% |
+| | ± 30 min | shaky, 49% | fails, 17% | fails, 0% |
+| | ± 2 h | fails, 33% | fails, 5% | fails, 0% |
+| | ± 6 h | fails, 15% | fails, 0% | fails, 0% |
+| **2 flyovers** | ± 1 min | works, 94% | works, 93% | works, 92% |
+| | ± 30 min | works, 95% | works, 93% | works, 89% |
+| | ± 2 h | works, 95% | works, 91% | works, 82% |
+| | ± 6 h | works, 98% | works, 90% | works, 80% |
+| **3 flyovers** | ± 1 min | works, 97% | works, 97% | works, 97% |
+| | ± 30 min | works, 97% | works, 97% | works, 97% |
+| | ± 2 h | works, 97% | works, 96% | works, 95% |
+| | ± 6 h | works, 100% | works, 100% | works, 95% |
+
+Expect real recordings to do worse. These runs assume every plane heard is in the flight data, the curves are
+clean, and the listener is within about 3 km of propeller traffic. Trials, error ranges and region sizes are in
+[results/m0/table.md](results/m0/table.md); the rules are in [docs/decisions.md](docs/decisions.md).
+
 ## Use it responsibly
 
 Finding where a recording was made can also find where a person lives. Flyover is only for recordings you

@@ -131,6 +131,7 @@ def test_pair_search_matches_a_slow_grid():
 def test_hints_are_probabilities():
     t = np.linspace(-7200, 7200, 20001)
     assert np.trapezoid(np.exp(TimeHint(0, 7200).ln(t)), t) == pytest.approx(1, abs=1e-3)
+    assert np.trapezoid(np.exp(TimeHint(0, 7200, flat=True).ln(t)), t) == pytest.approx(1, abs=1e-3)
     x, y = np.meshgrid(np.linspace(-6e4, 6e4, 601), np.linspace(-6e4, 6e4, 601))
     p = PlaceHint(WORLD, LAT0, LON0, 5e4)
     v = np.exp(p.ln(LAT0 + y / EARTH_R, LON0 + x / EARTH_R / np.cos(LAT0)))
