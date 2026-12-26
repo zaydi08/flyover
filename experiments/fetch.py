@@ -55,13 +55,13 @@ def terrain(out: Path, n=120, lat=(24, 50), lon=(-125, -66)):
     np.savez_compressed(out, z=np.round(z).astype("int16"), la0=lat[0], lo0=lon[0], n=n)
 
 
-def day(d: str, data: Path):
+def day(d: str, data: Path, classes: str):
     out = data / "tracks" / f"{d}.parquet"
     if out.exists():
         return
     tag = f"v{d.replace('-', '.')}-planes-readsb-prod-0"
     cmd = [sys.executable, "-m", "flyover.ingest", "--types", str(data / "aux/types.json"),
-           "--terrain", str(data / "aux/dem_conus.npz"), "--out", str(out)]  # fmt: skip
+           "--terrain", str(data / "aux/dem_conus.npz"), "--out", str(out), "--classes", classes]  # fmt: skip
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     for s in ("aa", "ab", "ac", "ad"):
         try:
@@ -81,6 +81,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--days", nargs="+", required=True)
+    p.add_argument("--classes", default="PHJU", help="aircraft classes to keep: propeller, helicopter, jet, unknown")
     a = p.parse_args()
     (a.data / "aux").mkdir(parents=True, exist_ok=True)
     (a.data / "tracks").mkdir(exist_ok=True)
@@ -90,7 +91,7 @@ def main():
     if not (a.data / "aux/dem_conus.npz").exists():
         terrain(a.data / "aux/dem_conus.npz")
     for d in a.days:
-        day(d, a.data)
+        day(d, a.data, a.classes)
 
 
 if __name__ == "__main__":
