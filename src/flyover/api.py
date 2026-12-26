@@ -22,7 +22,7 @@ from .flights import FlightError
 CHANCE = "The same sounds at shuffled times fit past flights about as well, so this could be a chance match."
 NEAR = 1000.0  # m
 MARGIN_KM = 25.0  # flights kept around the area, enough for the whole audible part of a pass
-MAX_FLYOVERS = 16  # the search was tested on real hours of sound with up to about this many
+MAX_FLYOVERS = 40  # bounds the run time; the tested search used every find it was given
 SAME_PASS = 15.0  # s, a ground echo this close to a falling tone is the same plane
 CLOCK = 150.0  # s, how far off a recorder's own clock can be: real ones were up to 2 minutes wrong
 SHUFFLES = 20

@@ -52,6 +52,10 @@
 - **So a real file is "located" only with hints like those**: a circle of 50 km or less and a start known to ± 2.5
   minutes (`api.tested`). A match from a wider search reads "Possible, not confirmed", without percentages.
   The first screen says that most recordings get no answer.
+- **The same real hour from the building set, three ways** (it was used for tuning, so this is no test). Whole US,
+  ± 5 minutes: 11.6 km off with a stated radius of 8.1 km, which is why wide searches are never called located. The
+  radius moved between 8.1 and 12.2 km with one plane more or less. Whole US, ± 2.5 minutes: 0.57 km off, but too
+  unsure to say so. 50 km, ± 2.5 minutes: located, 0.57 km off, stated radius 2.7 km.
 - **A box is judged when it is drawn**, by the same fit the search uses. A traced line that can't be measured is refused in the
   table with the reason, and the search button, with its download, stays off while no box is usable.
 - **Cuts.** Flyovers on two sides of a cut are not combined. The side with more flyovers is used, and the app says so.
