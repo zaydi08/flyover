@@ -164,6 +164,7 @@ def test_typing_box_edges_and_a_bad_box(page):
     first.nth(0).click()  # selects the box, which redraws the table
     first.nth(0).fill("20")
     first.nth(0).press("Tab")
+    page.wait_for_function("!document.querySelector('#boxes').textContent.includes('Tracing')")  # it redraws the table
     first.nth(1).fill("24")
     first.nth(1).press("Tab")
     page.wait_for_selector("#boxes .bad")
