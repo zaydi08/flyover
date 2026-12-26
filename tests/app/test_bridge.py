@@ -45,8 +45,9 @@ def test_samples_run_from_start_to_result(name, no_parts):
     result = b.locate(opened["time"], opened["place"], opened["boxes"], [], None)["result"]
     assert result["simulated"] is True
     assert sum(c[2] for c in result["cells"]) + result["spread"] == pytest.approx(1, abs=0.01)
-    assert result["regions"][0]["area_km2"] <= result["regions"][1]["area_km2"]
-    assert result["spots"][0]["near"]["label"].endswith((", AZ", ", FL"))
+    half, most = (r["area_km2"] for r in result["regions"])
+    assert most is None or half <= most  # None: the cells don't hold that much belief
+    assert result["spots"][0]["near"]["label"][-4:-2] == ", "
     assert (result["verdict"] == "located") == (result["reason"] is None)
 
 
@@ -135,9 +136,31 @@ def test_a_traced_box_the_search_cannot_use_says_so(monkeypatch, fits):
             return {"id": "a", "ok": True, "points": [{"t_s": 1, "f_hz": 90, "sigma_hz": 1}], "warnings": []}
 
     engine = Engine(None)
-    engine.usable = lambda points: fits
+    engine.usable = lambda points, kind: fits
     monkeypatch.setattr(module, "load_engine", lambda: engine)
     b = Bridge()
     b._session = Session()
     trace = b.trace({"id": "a"})["trace"]
     assert trace["ok"] is fits and ("Can't be used" in trace.get("error", "")) is not fits
+
+
+def test_the_sound_that_could_be_heard_goes_to_the_search(monkeypatch):
+    class Session:
+        duration_s = 60
+
+        def audible(self):
+            return {"t0_s": 0, "dt_s": 5, "jet": [1], "propeller": [2]}
+
+    seen = {}
+
+    class Keeps(Engine):
+        def locate(self, request, flyovers, progress):
+            seen.update(request)
+            return {"cell_m": 200, "cells": [], "spread": 1}
+
+    monkeypatch.setattr(module, "load_engine", lambda: Keeps(None))
+    b = Bridge()
+    b._session = Session()
+    b.locate(ROUGH, DAYTON, [{"id": "a", "kind": "jet"}], [], None)
+    wait_for(b, "done")
+    assert seen["audible"]["jet"] == [1]

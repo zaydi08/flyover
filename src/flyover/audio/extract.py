@@ -17,7 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
-ANALYSIS_RATE = 4000  # Hz. Everything below 1 kHz, with room for the filter.
+ANALYSIS_RATE = 12000  # Hz. Jets leave their marks up to about 5 kHz.
 CUT_RATE = 16000  # Hz. Cuts show up best across a wide band.
 GAP_S = 0.1  # Timestamp jumps longer than this are reported.
 

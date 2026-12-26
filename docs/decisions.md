@@ -8,7 +8,8 @@
   app needs no server, so jobs run in a background process and state lives in local files.
 - **Unsigned app.** Users allow it once with Open Anyway. No paid Apple membership.
 - **Processed flight days are small, and published daily.** Approved by Zayd on 2026-12-26: a daily GitHub job turns each
-  adsb.lol day into one file on the `flight-days` release, without jets (54 and 201 MB on two days measured).
+  adsb.lol day into one file on the `flight-days-2` release, jets included (50 to 123 MB on five days measured).
+  Points on straight stretches are left out when the line between their neighbours passes within 20 m, 12 m in height.
   Older dates need a manual run. One adsb.lol day is 2.8 to 4.1 GB to download. Keeping only points over
   the contiguous US below 5,500 m above ground leaves 190 to 318 MB.
 
@@ -21,7 +22,8 @@
   mountains. Use finer terrain around candidates from M2 on.
 - **Track holes** up to 30 s are interpolated; longer ones stay holes.
 - TIS-B and anonymous (`~`) tracks are dropped because they duplicate real aircraft.
-- Aircraft of unknown type are kept with weight 0.3. Helicopters and jets are left out for now.
+- Aircraft of unknown type are kept with weight 0.3. The M0 search leaves helicopters and jets
+  out; the version 3 search uses every class.
 
 ## Method
 
@@ -43,6 +45,35 @@
 - **Silence** (step 7) is not used in M0. It can only help, so M0 leaves some accuracy on the table.
 - **Subsampling.** If hints leave more than a few hundred hypotheses, strong ones are always scored and weaker ones
   are sampled with known probability and reweighted.
+
+## Version 3 search (`everywhere.py`)
+
+- **Ask each place, not each pair of planes.** Every plane that passes a grid cell gives one entry there: when its
+  closest point is heard, its distance and its speed. For each cell and start time all heard passes are scored
+  together, each allowed to be unmatched. Work grows with the planes near a cell, not with combinations of planes, so
+  20 heard passes are no harder than 3, and silence can be counted at the same time.
+- **Three numbers per pass, not the whole curve.** Time, distance over speed, and speed when the sound gives it.
+  Jets heard only by the ripple of their roar give the first two. Real errors against flight tracks are much larger
+  than a curve fit claims, so fitting the exact curve would only look more precise.
+- **Silence is soft (Zayd's idea, and step 7 of the plan).** A plane that should have been heard but wasn't costs
+  ln(1 - chance of hearing it). How well the recording hears is unknown, so the score is averaged over four gains, and
+  planes low in the sky aren't counted. Silence can make a place unlikely but never rule it out alone.
+- **An unmatched pass is normal.** Its price comes from how many passes the recording has and from the detector's
+  confidence in it, not from a fixed rate. On the tuning recordings about two thirds of ripple finds match no plane.
+- **Luck is measured with shuffled times.** The same passes are moved to random times in the recording and searched
+  again with the same flights, window and area, 20 times. A Gumbel law fitted to those scores says how often luck
+  would do as well. This needs no other day's flights. Checked against true wrong dates on real recordings.
+- **A place is named** when luck is under 1%, at least 3 different planes match, and 80% of the probability lies within
+  10 km. The radius is always shown. Airliners on one approach path sound alike along it, so a few km is sometimes the
+  honest answer.
+- **Exact start times are searched ± 2.5 minutes.** Recorder clocks at the public test sites were up to 2 minutes off.
+- **The app names a place only where the held-out test supports it:** an area of about 50 km and a start time known to
+  ± 5 minutes. Wider areas and looser times show possible places, not confirmed. On the whole US the one place named in
+  the test was wrong. At ± 30 minutes and ± 2 hours nothing was named, so those windows are untested in practice.
+- **Known failure.** With several airliners following one path, all matches can fit again a minute or two earlier or
+  later at another place. Shuffled times can't catch that. Tuning recording 21764717 does this at ± 5 minutes over the
+  whole US. Next idea: refuse when another clock shift at another place keeps a fair share of the probability.
+- **Tuning and test are split by site**, in a list fixed before any search result. The search was tuned on 14 sites.
 
 ## M0 rules, fixed before the test run
 

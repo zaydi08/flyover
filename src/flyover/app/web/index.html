@@ -11,7 +11,7 @@
 </head>
 <body>
 <nav id="rail" aria-label="Steps">
-  <h1>Flyover</h1>
+  <h1>Flyover <small id="version"></small></h1>
   <ol>
     <li><button data-step="recording" aria-current="step"><b>Recording</b><small id="sum-recording">None open</small></button></li>
     <li><button data-step="hints" disabled><b>Time and place</b><small id="sum-hints"></small></button></li>
@@ -26,7 +26,8 @@
 
 <section id="recording" class="screen narrow">
   <h2>Find where a recording was made</h2>
-  <p class="lead">Flyover listens for planes in the background and compares how their pitch falls with past flight tracks.</p>
+  <p class="lead">Flyover listens for planes in the background and compares them with past flight tracks.</p>
+  <p id="expect"><b>Most recordings get no answer.</b> In a test on 19 one-hour recordings, with the start known to 5 minutes and a 50 km area, it named 1 place, correctly, and none wrongly. What helps: a long recording made outdoors near an airport, a rough area, and the exact start time. Phones set their clock themselves, but the clock of a camera or recorder can be minutes off.</p>
   <label class="check" id="permission-row"><input type="checkbox" id="permission">
     <span>I made this recording or have permission to analyze it.</span></label>
   <div id="drop">
@@ -55,7 +56,7 @@
         <label class="field">Date<input type="date" id="date"></label>
         <label class="field" data-for="rough exact upload"><span id="time-label">Around</span><input type="time" id="time"></label>
         <label class="field" data-for="rough">Give or take<select id="width">
-          <option value="1">1 minute</option><option value="5">5 minutes</option><option value="15">15 minutes</option>
+          <option value="5">5 minutes</option><option value="15">15 minutes</option>
           <option value="30">30 minutes</option><option value="60">1 hour</option><option value="120" selected>2 hours</option>
           <option value="240">4 hours</option><option value="360">6 hours</option><option value="720">12 hours</option></select></label>
         <label class="field" data-for="upload">Oldest it could be<select id="oldest">
@@ -110,7 +111,7 @@
       </dl>
       <p id="data-problem" class="error" role="status"></p>
       <p id="saving"></p>
-      <p id="outlook"></p>
+      <p>Three planes are the least that can name a place. More make it surer.</p>
       <button type="button" id="to-flyovers" class="primary" disabled>Continue to flyovers</button>
     </div>
   </div>
@@ -119,9 +120,13 @@
 <section id="flyovers" class="screen stack" hidden>
   <header>
     <div><h2>Box each flyover</h2>
-      <p>Drag around a line that slopes down from left to right. That fall in pitch is a plane passing.</p></div>
+      <p id="how"></p></div>
     <div class="tools">
-      <label class="field inline">Up to<select id="fmax"><option value="250">250 Hz</option><option value="500">500 Hz</option><option value="0" selected>All</option></select></label>
+      <div class="segments small" id="band" hidden>
+        <label><input type="radio" name="band" value="propeller" checked><span>Propeller planes</span></label>
+        <label><input type="radio" name="band" value="jet"><span>Jets</span></label>
+      </div>
+      <label class="field inline" id="fmax-row">Up to<select id="fmax"><option value="250">250 Hz</option><option value="500">500 Hz</option><option value="0" selected>All</option></select></label>
       <button type="button" id="zoom-out" aria-label="Zoom out">−</button><button type="button" id="zoom-in" aria-label="Zoom in">+</button>
       <button type="button" id="zoom-fit">Whole recording</button>
       <button type="button" id="add-cut" aria-pressed="false">Mark a cut</button>

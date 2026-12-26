@@ -2,6 +2,8 @@
 import { clock } from './bridge.js';
 
 const LEFT = 52, BOTTOM = 24, TOP = 8, HANDLE = 7, MIN_T = 3, MIN_F = 3;
+/** Pitches worth looking at, Hz. Jets are heard higher up than propeller planes. */
+export const BANDS = { propeller: [20, 1000], jet: [200, 5000] };
 const STOPS = [[0, 12, 18, 25], [0.35, 20, 48, 74], [0.6, 36, 110, 140], [0.8, 126, 196, 190], [1, 250, 246, 220]];
 const LUT = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
@@ -31,11 +33,13 @@ function toCanvas(gram) {
   return { ...gram, image: canvas, t1: gram.t0_s + gram.cols * gram.dt_s, f1: gram.f0_hz + gram.rows * gram.df_hz };
 }
 
+export const LETTERS = ['', '2'].flatMap((n) => [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map((c) => c + n)); // one name per plane
+
 export class Spectrogram {
-  /** hooks: load(t0, t1, columns), changed(box), selected(id), removed(id), cut(seconds), readout(text) */
+  /** hooks: load(t0, t1, columns, band), changed(box), selected(id), removed(id), cut(seconds), readout(text) */
   constructor(canvas, overview, hooks) {
-    Object.assign(this, { canvas, overview, hooks, boxes: [], traces: {}, cuts: [], selected: null, whole: null, detail: null, cutMode: false });
-    this.request = 0;
+    Object.assign(this, { canvas, overview, hooks, boxes: [], traces: {}, cuts: [], selected: null, whole: null, detail: null, cutMode: false, band: 'propeller', limits: {} });
+    this.request = this.loading = 0; // the newest zoomed part, and the newest whole picture
     new ResizeObserver(() => this.draw()).observe(canvas);
     canvas.addEventListener('pointerdown', (e) => this.down(e));
     canvas.addEventListener('pointermove', (e) => this.move(e));
@@ -56,14 +60,37 @@ export class Spectrogram {
 
   async open() {
     this.whole = this.detail = null; this.traces = {}; this.selected = null;
-    const mine = ++this.request;
-    const gram = await this.hooks.load(null, null, 2000);
-    if (mine !== this.request) return;
-    this.whole = toCanvas(gram);
+    const mine = ++this.loading;
+    this.band = 'propeller'; this.limits = {};
+    const gram = await this.hooks.load(null, null, 2000, this.band);
+    if (mine !== this.loading) return;
     this.duration = gram.duration_s;
     this.t0 = 0; this.t1 = this.duration;
+    this.take(gram);
+  }
+
+  take(gram) {
+    this.whole = toCanvas(gram); this.detail = null; this.late = false;
+    this.request++; // a part still on its way belongs to the picture before
     this.f0 = this.whole.f0_hz; this.f1 = this.whole.f1;
+    this.limits[this.band] = [this.f0, this.f1];
     this.draw();
+  }
+
+  /** Show the other band, at the same moments. Boxes there stay as they are. */
+  async setBand(band) {
+    if (!this.whole || band === this.band) return;
+    const mine = ++this.loading, before = this.band;
+    this.band = band; this.hooks.band(band);
+    this.late = true; this.draw(); // the picture on screen is still the other band
+    try {
+      const gram = await this.hooks.load(null, null, 2000, band);
+      if (mine !== this.loading) return;
+      this.take(gram); this.show(this.t0, this.t1);
+    } catch (e) {
+      if (mine === this.loading) { this.band = before; this.late = false; this.hooks.band(before); this.draw(); }
+      throw e;
+    }
   }
 
   setTop(hz) { this.f1 = hz ? Math.min(hz, this.whole.f1) : this.whole.f1; this.draw(); }
@@ -81,8 +108,8 @@ export class Spectrogram {
 
   async sharpen() {
     const mine = ++this.request, pad = (this.t1 - this.t0) / 4;
-    const gram = await this.hooks.load(Math.max(0, this.t0 - pad), Math.min(this.duration, this.t1 + pad), 2000);
-    if (mine === this.request) { this.detail = toCanvas(gram); this.draw(); }
+    const gram = await this.hooks.load(Math.max(0, this.t0 - pad), Math.min(this.duration, this.t1 + pad), 2000, this.band);
+    if (mine === this.request && gram.f0_hz === this.whole.f0_hz) { this.detail = toCanvas(gram); this.draw(); }
   }
 
   zoom(factor, at = (this.t0 + this.t1) / 2) {
@@ -102,8 +129,8 @@ export class Spectrogram {
   }
 
   hit(p) {
-    const chosen = this.boxes.find((b) => b.id === this.selected);
-    for (const b of chosen ? [chosen, ...this.boxes] : this.boxes) {
+    const here = this.boxes.filter((b) => b.kind === this.band), chosen = here.find((b) => b.id === this.selected);
+    for (const b of chosen ? [chosen, ...here] : here) {
       const [l, r, t, m] = [this.x(b.t_start_s), this.x(b.t_end_s), this.y(b.f_high_hz), this.y(b.f_low_hz)];
       if (p.x < l - HANDLE || p.x > r + HANDLE || p.y < t - HANDLE || p.y > m + HANDLE) continue;
       const edge = b === chosen ? {
@@ -118,6 +145,7 @@ export class Spectrogram {
 
   // ---- pointer and keys
   down(e) {
+    if (this.late) return;
     if (!this.whole || e.button) return;
     const p = this.point(e);
     if (p.x < LEFT) return;
@@ -155,7 +183,8 @@ export class Spectrogram {
 
   shift(box, from, dt, df) {
     dt = clamp(dt, -from.t_start_s, this.duration - from.t_end_s);
-    df = clamp(df, this.whole.f0_hz - from.f_low_hz, this.whole.f1 - from.f_high_hz);
+    const [f0, f1] = this.range(from);
+    df = clamp(df, f0 - from.f_low_hz, f1 - from.f_high_hz);
     box.t_start_s = from.t_start_s + dt; box.t_end_s = from.t_end_s + dt;
     box.f_low_hz = from.f_low_hz + df; box.f_high_hz = from.f_high_hz + df;
   }
@@ -179,11 +208,14 @@ export class Spectrogram {
     this.drag = null; this.draw();
   }
 
+  range(b) { return this.limits[b.kind] ?? BANDS[b.kind]; }
+
   /** Put edges in order and keep the box inside the recording and big enough to use. */
   tidy(b) {
     const [t0, t1] = [b.t_start_s, b.t_end_s].sort((p, q) => p - q), [f0, f1] = [b.f_low_hz, b.f_high_hz].sort((p, q) => p - q);
     b.t_start_s = clamp(t0, 0, this.duration - MIN_T); b.t_end_s = clamp(t1, b.t_start_s + MIN_T, this.duration);
-    b.f_low_hz = clamp(f0, this.whole.f0_hz, this.whole.f1 - MIN_F); b.f_high_hz = clamp(f1, b.f_low_hz + MIN_F, this.whole.f1);
+    const [low, high] = this.range(b);
+    b.f_low_hz = clamp(f0, low, high - MIN_F); b.f_high_hz = clamp(f1, b.f_low_hz + MIN_F, high);
   }
 
   add(p, q) {
@@ -191,14 +223,14 @@ export class Spectrogram {
   }
 
   /** Take on a box with these edges, drawn or suggested. */
-  accept({ t_start_s, t_end_s, f_low_hz, f_high_hz }) {
-    const box = { id: `b${Date.now().toString(36)}${this.boxes.length}`, t_start_s, t_end_s, f_low_hz, f_high_hz };
+  accept({ t_start_s, t_end_s, f_low_hz, f_high_hz }, kind = this.band, confidence = null) {
+    const box = { id: `b${Date.now().toString(36)}${this.boxes.length}`, t_start_s, t_end_s, f_low_hz, f_high_hz, kind, confidence };
     this.tidy(box);
     // A box over the same moments is most likely another harmonic of the same plane.
     const mid = (box.t_start_s + box.t_end_s) / 2;
-    const twin = this.boxes.find((b) => b.t_start_s < mid && mid < b.t_end_s);
+    const twin = this.boxes.find((b) => b.kind === kind && b.t_start_s < mid && mid < b.t_end_s);
     const used = new Set(this.boxes.map((b) => b.flyover));
-    box.flyover = twin?.flyover ?? [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((c) => !used.has(c)) ?? 'Z';
+    box.flyover = twin?.flyover ?? LETTERS.find((c) => !used.has(c)) ?? LETTERS.at(-1);
     this.boxes.push(box);
     this.select(box.id);
     this.hooks.changed(box);
@@ -214,6 +246,7 @@ export class Spectrogram {
   select(id) { if (this.selected !== id) { this.selected = id; this.hooks.selected(id); } this.draw(); }
 
   wheel(e) {
+    if (this.late) return;
     if (!this.whole) return;
     e.preventDefault();
     const span = this.t1 - this.t0;
@@ -227,7 +260,7 @@ export class Spectrogram {
   key(e) {
     const box = this.boxes.find((b) => b.id === this.selected);
     if (e.key === 'Escape') { this.abort(); return this.select(null); }
-    if (!box) return;
+    if (!box || box.kind !== this.band) return;
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); return this.remove(box.id); }
     const arrow = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
     if (!arrow) return;
@@ -260,6 +293,10 @@ export class Spectrogram {
   paint() {
     if (!this.whole || !this.w) return;
     const g = this.prepare(this.canvas), { w, height } = this, bottom = height - BOTTOM;
+    if (this.late) {
+      g.fillStyle = '#a9b8c6'; g.textAlign = 'center'; g.fillText('Loading the picture…', (LEFT + w) / 2, bottom / 2);
+      return;
+    }
     g.save();
     g.beginPath(); g.rect(LEFT, TOP, w - LEFT, bottom - TOP); g.clip();
     const place = (m) => g.drawImage(m.image, this.x(m.t0_s), this.y(m.f1), this.x(m.t1) - this.x(m.t0_s), this.y(m.f0_hz) - this.y(m.f1));
@@ -271,7 +308,7 @@ export class Spectrogram {
       g.beginPath(); g.moveTo(this.x(t), TOP); g.lineTo(this.x(t), bottom); g.stroke(); g.setLineDash([]);
       g.fillStyle = '#ffd27a'; g.fillText('Cut', this.x(t) + 5, bottom - 6);
     }
-    for (const b of this.boxes) this.paintBox(g, b);
+    for (const b of this.boxes) if (b.kind === this.band) this.paintBox(g, b);
     if (this.drag?.fresh && this.drag.to) {
       const { from, to } = this.drag;
       g.strokeStyle = '#fff'; g.lineWidth = 1.5;
@@ -280,7 +317,7 @@ export class Spectrogram {
     g.restore();
 
     g.fillStyle = '#a9b8c6'; g.textBaseline = 'middle'; g.textAlign = 'right';
-    const df = step(this.f1 - this.f0, (bottom - TOP) * 1.6, [10, 20, 50, 100, 200, 500]);
+    const df = step(this.f1 - this.f0, (bottom - TOP) * 1.6, [10, 20, 50, 100, 200, 500, 1000]);
     for (let f = Math.ceil(this.f0 / df) * df; f <= this.f1; f += df) {
       const y = this.y(f);
       if (y > TOP + 4) g.fillText(f + df > this.f1 ? `${f} Hz` : f, LEFT - 8, Math.min(y, bottom - 5));

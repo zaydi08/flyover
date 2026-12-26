@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import tempfile
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -18,15 +19,25 @@ from . import flights
 from .app import inputs
 from .flights import FlightError
 
-# The spot is reported as located when at least this much of the probability lies within NEAR of it.
-# "More likely than not" is a plain-language choice. A single flyover has nothing to cross-check it, so it must
-# be nearly certain: of 24 simulated ones, a wrong spot reached 91% once (docs/decisions-app.md).
-LOCATED = {1: 0.95, 2: 0.5, 3: 0.5}
-UNCHECKED = "This answer has not been compared with wrong dates, so a chance match cannot be ruled out."
-CHANCE = "Flights from wrong dates fit the sound about as well, so this could be a chance match."
+CHANCE = "The same sounds at shuffled times fit past flights about as well, so this could be a chance match."
 NEAR = 1000.0  # m
 MARGIN_KM = 25.0  # flights kept around the area, enough for the whole audible part of a pass
-MAX_FLYOVERS = 3  # the most M0 tests, and each extra one makes the search much bigger
+MAX_FLYOVERS = 40  # bounds the run time; the tested search used every find it was given
+SAME_PASS = 15.0  # s, a ground echo this close to a falling tone is the same plane
+CLOCK = 150.0  # s, how far off a recorder's own clock can be: real ones were up to 2 minutes wrong
+SHUFFLES = 20
+# A real recording is only called located in searches like the ones that were tested: this near, and a
+# start known to 5 minutes.
+# On 19 recordings kept aside, those named 1 place, correctly. Whole-US searches named 1, 3,694 km off.
+TESTED_KM = 50
+TESTED_S = 300
+WIDE = (
+    "The planes match, but this search is wider than the ones that proved reliable, and a wide search has been wrong "
+    "before. To confirm it, give a start time known to 5 minutes and an area of 50 km or less."
+)
+# Chance that a find is a plane in the flight data, by how it was heard and how sure the detector was. The same
+# numbers as in experiments/eclipse_passes.py, which the search was tested with.
+CONFIDENCE = {"fall": {"likely": 0.9, "possible": 0.5}, "echo": {"likely": 0.4, "possible": 0.2}}
 MAX_CELLS = 4000
 COVERED = (24.0, -125.0, 50.0, -66.0)  # south, west, north, east of the elevation grid
 OUTSIDE = "Flyover only has flight data for the contiguous US so far, and this area is outside it."
@@ -74,8 +85,10 @@ class Where:
         from .places import PlaceHint
 
         self.states, self.part, self.circle = us_grid(), part, None
+        self.lat = self.lon = self.radius = 0.0  # a radius of 0 tells the search to look everywhere ``ln`` allows
         if area["kind"] == "circle":
             self.circle = PlaceHint(None, np.radians(area["lat"]), np.radians(area["lon"]), area["radius_km"] * 1000)
+            self.lat, self.lon, self.radius = self.circle.lat, self.circle.lon, self.circle.radius
             self.area = self.circle.area
             return
         codes = area.get("states") or self.states.names
@@ -92,6 +105,11 @@ class Where:
         i = np.clip(np.floor((np.degrees(lat) - 24) * self.states.N).astype(int), 0, self.part.shape[0] - 1)
         j = np.clip(np.floor((np.degrees(lon) + 125) * self.states.N).astype(int), 0, self.part.shape[1] - 1)
         return np.where(self.part[i, j], p, -np.inf)
+
+    def any(self):
+        ii, jj = np.nonzero(self.states.grid >= 0)
+        n = self.states.N
+        return bool(np.isfinite(self.ln(*np.radians([24 + (ii + 0.5) / n, -125 + (jj + 0.5) / n]))).any())
 
 
 def zone_grid(windows):
@@ -155,9 +173,16 @@ def _box(area):
 
 def _span(request):
     """First and last moment any part of the recording could have been made."""
-    start = min(datetime.fromisoformat(w["start_utc"]) for w in request["windows"])
-    end = max(datetime.fromisoformat(w["end_utc"]) for w in request["windows"])
-    return start, end + timedelta(seconds=request.get("duration_s") or 0)
+    starts = [_start(w) for w in request["windows"]]
+    first, last = min(a for a, _ in starts), max(b for _, b in starts)
+    return first, last + timedelta(seconds=request.get("duration_s") or 0)
+
+
+def _start(window):
+    """Earliest and latest start, with room for a clock that was wrong."""
+    a, b = (datetime.fromisoformat(window[k]) for k in ("start_utc", "end_utc"))
+    short = max(timedelta(seconds=CLOCK) - (b - a) / 2, timedelta(0))
+    return a - short, b + short
 
 
 # ---------------------------------------------------------------- before the search
@@ -196,8 +221,8 @@ def _count(days, start, end, box):
 
 
 def _run_seconds(rows):
-    """Rough. Simulated searches on a 4-core machine took 1 to 36 s for 0.1 to 9 million positions."""
-    return 3 + rows / 250_000
+    """Rough. On a 4-core machine: 8 s for 25,000 positions, 86 s for 0.7 million, 244 s for 2.7 million."""
+    return 7 + rows / 11_000
 
 
 def _too_long(days):
@@ -237,86 +262,135 @@ def _each_second(t, f, s):
     return t, f, s
 
 
-def _event(t, f, s):
-    """The measured flyover, or None if the curve can't tell how far away the plane was."""
+def _event(points, kind):
+    """The measured flyover, or None if the curve can't tell how far away the plane was.
+
+    A falling tone gives an Event. A jet's ground echo gives a Ripple, with only the closest time and
+    distance / speed.
+    """
     from .audio.extract import AudioError
     from .audio.measure import curve_to_event
     from .audio.trace import Curve
 
+    t, f, s = np.array(points, float).T
+    if len(t) > 1 and np.median(np.diff(t)) < 0.95:
+        t, f, s = _each_second(t, f, s)
     try:
-        return curve_to_event(Curve(True, times=t, freqs=f, sigmas=s))
+        return curve_to_event(Curve(True, times=t, freqs=f, sigmas=s), kind)
     except AudioError:
         return None
 
 
-def usable(points) -> bool:
+def usable(points, kind="propeller") -> bool:
     """Whether the search could use this traced curve, so that a box can be refused as soon as it is drawn."""
-    return bool(points) and _event(*_each_second(*np.array(points, float).T)) is not None
+    return bool(points) and _event(points, kind) is not None
 
 
-def pick_flyovers(flyovers, cuts, unedited):
-    """Fit every box and choose the flyovers to search with. Returns (list of (letter, event), warnings)."""
+@dataclass
+class Heard:
+    """One flyover ready for the search."""
+
+    letter: str
+    event: object  # Event or Ripple
+    kind: str
+    confidence: str | None  # the detector's, None for a box drawn by hand
+    points: list  # the curve as drawn, [s, Hz]
+
+    @property
+    def echo(self):
+        return hasattr(self.event, "tau")
+
+    @property
+    def tca(self):
+        return self.event.time_s if self.echo else self.event.tca
+
+    @property
+    def rank(self):
+        """Sorts the most useful first: falling tones by how well they pin the distance, then echoes."""
+        return (1, -self.event.score) if self.echo else (0, self.event.cov[2, 2])
+
+    def as_pass(self, offset):
+        from .audio.measure import to_pass
+
+        out = to_pass(self.event, self.kind, self.confidence)
+        out.tca -= offset
+        return out
+
+
+def pick_flyovers(flyovers, cuts, unedited, duration=None):
+    """Fit every box and choose the flyovers to search with.
+
+    Returns (list of Heard, (start, end) of the stretch of recording they are in, warnings).
+    """
     best, failed, notes = {}, {}, []
     cuts = [] if unedited else sorted(cuts)
     for box in flyovers:
-        letter = box["flyover"]
-        t, f, s = _each_second(*np.array(box["points"], float).T)
+        letter, t = box["flyover"], [p[0] for p in box["points"]]
         if any(t[0] < c < t[-1] for c in cuts):
             failed.setdefault(letter, "it has a cut inside it")
             continue
-        event = _event(t, f, s)
+        kind = box.get("kind") or "propeller"
+        event = _event(box["points"], kind)
         if event is None:
             failed.setdefault(letter, "its curve is too short or too faint to measure")
             continue
         # The same plane may be boxed at several harmonics. Keep the one that pins its distance best.
-        if letter not in best or event.cov[2, 2] < best[letter].cov[2, 2]:
-            best[letter] = event
+        one = Heard(letter, event, kind, box.get("confidence"), [p[:2] for p in box["points"]])
+        if letter not in best or one.rank < best[letter].rank:
+            best[letter] = one
     for letter, why in failed.items():
         if letter not in best:
             notes.append(f"Flyover {letter} was left out because {why}.")
     if not best:
         raise FlightError(" ".join(notes) + " Box a longer or clearer flyover and try again.")
+    falls = [x for x in best.values() if not x.echo]
+    for x in [x for x in best.values() if x.echo]:
+        twin = next((y for y in falls if abs(y.tca - x.tca) < SAME_PASS), None)
+        if twin:
+            del best[x.letter]
+            notes.append(f"Flyovers {twin.letter} and {x.letter} are the same plane, so it was counted once.")
     # The time between two flyovers means nothing if something was cut out between them.
     parts: dict = {}
-    for letter, event in best.items():
-        parts.setdefault(int(np.searchsorted(cuts, event.tca)), []).append((letter, event))
-    used = max(parts.values(), key=len)
+    for x in best.values():
+        parts.setdefault(int(np.searchsorted(cuts, x.tca)), []).append(x)
+    at = max(parts, key=lambda k: len(parts[k]))
+    used = parts[at]
     if len(parts) > 1:
-        kept = " and ".join(letter for letter, _ in used)
+        kept = " and ".join(x.letter for x in used)
         notes.append(f"Cuts separate the flyovers, so only {kept} could be used. Remove a cut that is not real.")
     if len(used) > MAX_FLYOVERS:
-        used = sorted(used, key=lambda x: x[1].cov[2, 2])[:MAX_FLYOVERS]
+        used = sorted(used, key=lambda x: x.rank)[:MAX_FLYOVERS]
         notes.append(f"Only the {MAX_FLYOVERS} clearest flyovers were used.")
-    return sorted(used, key=lambda x: x[1].tca), notes
+    end = max(duration or 0.0, *(x.points[-1][0] for x in used))
+    edges = [0.0, *cuts, end]
+    return sorted(used, key=lambda x: x.tca), (edges[at], max(edges[at + 1], used[-1].tca)), notes
 
 
 # ---------------------------------------------------------------- the search
 
 
 def locate(request, flyovers, progress, simulated=False) -> dict:
-    """Run the whole search. ``progress(share, stage)`` may raise InterruptedError to cancel.
-
-    Only made-up recordings may pass ``simulated``. A real one is held to ``hold_back``.
-    """
+    """Run the whole search. ``progress(share, stage)`` may raise InterruptedError to cancel."""
     result = _locate(request, flyovers, progress)
     result["simulated"] = simulated
-    return result if simulated else hold_back(result)
-
-
-def hold_back(result) -> dict:
-    """Never call a real recording located unless wrong dates fit it clearly worse.
-
-    On real recordings the probability alone was wrong: 97% for a spot 1,376 km away (docs/decisions-app.md).
-    The search reports the comparison as ``chance``: score, wrong_date_scores and passed.
-    """
-    chance = result["chance"]
-    if result["verdict"] == "located" and not (chance and chance.get("passed") is True):
-        result |= {"verdict": "not_enough_evidence", "reason": CHANCE if chance else UNCHECKED}
+    if result["verdict"] == "located" and not (simulated or tested(request)):
+        result |= {"verdict": "possible", "reason": WIDE}
     return result
 
 
+def tested(request) -> bool:
+    """Whether real recordings with hints this narrow were tested (docs/decisions-app.md)."""
+    area = request["area"]
+    near = area["kind"] == "circle" and area["radius_km"] <= TESTED_KM
+    starts = [_start(w) for w in request["windows"]]
+    span = max(b for _, b in starts) - min(a for a, _ in starts)
+    return near and span.total_seconds() <= 2 * TESTED_S + 1
+
+
 def _locate(request, flyovers, progress) -> dict:
-    chosen, notes = pick_flyovers(flyovers, request.get("cuts") or [], request.get("unedited"))
+    heard, part, notes = pick_flyovers(
+        flyovers, request.get("cuts") or [], request.get("unedited"), request.get("duration_s")
+    )
     box = _box(request["area"])
     if box is None:
         return _no_data(OUTSIDE)
@@ -347,7 +421,7 @@ def _locate(request, flyovers, progress) -> dict:
         day_start = datetime.combine(days[0], datetime.min.time(), UTC)
         whole = flights.cut_out(days, day_start, day_start + timedelta(days=len(days) + 1), box, heard_only=False)
         return _no_data(
-            "Planes are tracked in this area, but no propeller plane was recorded flying low during this time span. "
+            "Planes are tracked in this area, but no plane was recorded flying low during this time span. "
             "Check the time, or widen it."
             if whole.num_rows
             else "No low aircraft was recorded in this area all day, so there is nothing to compare the sound with.",
@@ -358,30 +432,32 @@ def _locate(request, flyovers, progress) -> dict:
 
         path = Path(folder) / "flights.parquet"
         pq.write_table(table, path)
-        guess = _run_seconds(table.num_rows)
         del table
-        result = _apart(request, [e for _, e in chosen], [x for x, _ in chosen], str(path), guess, progress)
+        result = _apart(request, heard, part, str(path), progress)
     result["edge_warnings"] = notes + result["edge_warnings"]
     return result
 
 
-def _apart(request, events, letters, path, guess, progress):
+def _apart(request, heard, part, path, progress):
     """Search in a separate process, so that it can be stopped at once and gives its memory back."""
     ctx = mp.get_context("spawn")
     ours, theirs = ctx.Pipe(duplex=False)
-    child = ctx.Process(target=_child, args=(theirs, request, events, letters, path), daemon=True)
+    child = ctx.Process(target=_child, args=(theirs, request, heard, part, path), daemon=True)
     child.start()
     theirs.close()
-    began, answer = datetime.now(), None
+    share, stage, answer = 0.0, "Comparing with past flights", None
     try:
         while answer is None:
             if ours.poll(0.25):
                 try:
-                    answer = ours.recv()
+                    said = ours.recv()
                 except EOFError:
                     break
-            seconds = (datetime.now() - began).total_seconds()
-            progress(1 - np.exp(-1.5 * seconds / (guess or 60)), "Comparing with past flights")
+                if isinstance(said, float):
+                    share = said
+                else:
+                    answer = said
+            progress(share, stage)
     finally:
         child.kill() if answer is None else child.join(5)
         ours.close()
@@ -392,103 +468,155 @@ def _apart(request, events, letters, path, guess, progress):
     return answer
 
 
-def _child(pipe, request, events, letters, path):
+def _child(pipe, request, heard, part, path):
     import traceback
 
     try:
-        pipe.send(search(request, events, letters, path))
+        pipe.send(search(request, heard, part, path, lambda share: pipe.send(float(share))))
     except Exception:
         pipe.send(traceback.format_exc())
 
 
-def search(request, events, letters, path) -> dict:
+def _audible(request, part):
+    """The measure of what could be heard, for the stretch of recording that is searched."""
+    said = request.get("audible")
+    if not said:
+        return None, 0.0
+    a, b = (round(x / said["dt_s"]) for x in part)
+    cut = {k: [np.nan if x is None else x for x in said[k][a:b]] for k in ("jet", "propeller")}
+    known = np.isfinite(np.array([cut["jet"], cut["propeller"]])).any(0).sum() if cut["jet"] else 0
+    return cut, float(known * said["dt_s"] / 60)
+
+
+def search(request, heard, part, path, progress=None) -> dict:
     """The search itself, on flights already cut out to ``path``."""
-    from .locate import Locator
+    from .everywhere import Found, Sky, verdict
     from .places import TimeHint
     from .terrain import Terrain
     from .tracks import load_nodes
 
     windows = request["windows"]
-    stamps = [[datetime.fromisoformat(w[k]).timestamp() for k in ("start_utc", "end_utc")] for w in windows]
+    stamps = [[x.timestamp() for x in _start(w)] for w in windows]
     epoch0 = np.floor(min(s[0] for s in stamps) / 86400) * 86400
-    nodes = load_nodes([path], epoch0)
+    nodes = load_nodes([path], epoch0, classes=flights.HEARD)
     if not len(nodes):
         return _no_data("The aircraft recorded here have too few positions to follow. Try a wider time or place.")
     terrain = Terrain.load(flights.terrain_path())
-    loc = Locator(nodes, terrain)
-    spans = [(a - epoch0, b - epoch0) for a, b in stamps]
-    loc.candidates(events, min(a for a, _ in spans), max(b for _, b in spans))
+    sky = Sky(nodes, terrain)
+    # Times below count from the start of the stretch, which is the whole recording unless it was cut.
+    spans = [(a - epoch0 + part[0], b - epoch0 + part[0]) for a, b in stamps]
+    passes = [x.as_pass(part[0]) for x in heard]
+    audible, minutes = _audible(request, part)
 
     zones, used = zone_grid(windows) if len(windows) > 1 else (None, [0])
-    lat, lon, share, node, which, answers = [], [], [], [], [], []
-    for i in used:
+    areas = {i: Where(request["area"], None if zones is None else zones == i) for i in used}
+    used = [i for i in used if len(used) == 1 or areas[i].any()]  # a zone may lie wholly outside the area
+    answers = []
+    for k, i in enumerate(used):
         a, b = spans[i]
-        where = Where(request["area"], None if zones is None else zones == i)
-        answer = loc.ask(TimeHint((a + b) / 2, (b - a) / 2, flat=request["prior"] == "flat"), where)
-        answers.append(answer)
-        # Belief relative to "nothing in the data explains this", which is the same for every zone.
-        weight = 1 / max(answer.nothing, 1e-300)
-        lat.append(answer.lat)
-        lon.append(answer.lon)
-        node.append(answer.node)
-        share.append(answer.mass * answer.count * weight)
-        which.append(np.full(len(answer.lat), i))
-    total = sum(1 / max(a.nothing, 1e-300) - 1 for a in answers) + 1
-    lat, lon, node, which = (np.concatenate(x) for x in (lat, lon, node, which))
-    share = np.concatenate(share) / total
-    nothing = 1 / total
+        answers.append(
+            sky.find(
+                passes, part[1] - part[0], TimeHint((a + b) / 2, (b - a) / 2, flat=request["prior"] == "flat"),
+                areas[i], SHUFFLES, audible=audible,
+                progress=progress and (lambda x, k=k: progress((k + x) / len(used))),
+            )
+        )  # fmt: skip
+    # Scores are ln(1 + belief against "nothing explains this"), and that 1 is shared by every zone.
+    scores = np.array([[a.score, *a.shuffled] for a in answers])
+    total = np.log1p(np.expm1(np.minimum(scores, 600)).sum(0))
+    spots, spanned = [], []
+    for a, score, i in zip(answers, scores[:, 0], used, strict=True):
+        for s in a.spots:
+            s.mass *= float(np.exp(min(score, 600) - total[0]))
+            spots.append(s)
+            spanned.append(spans[i])
+    order = sorted(range(len(spots)), key=lambda k: -spots[k].mass)
+    found = Found([spots[k] for k in order], float(total[0]), total[1:].tolist())
+    judged = verdict(found)
 
-    spots, first = _spots(lat, lon, share)
+    lat, lon, share = _blobs(found.spots)
+    radius = judged["radius"] if np.isfinite(judged["radius"]) else None
     out = {
-        "simulated": False, "chance": None, "edge_warnings": [], "evidence": [], "spots": spots,
-        **_cells(lat, lon, share, 500 if len(events) == 1 else 250),
-        "area50_km2": answers[0].area50 if len(used) == 1 else None,
-        "area90_km2": answers[0].area90 if len(used) == 1 else None,
+        "simulated": False, "edge_warnings": [], "evidence": [], "spots": _spots(found.spots, lat, lon, share, radius),
+        **_cells(lat, lon, share, 100),
+        "radius_m": radius, "planes": judged["planes"],
+        "chance": {"score": found.score, "wrong_date_scores": found.shuffled, "passed": judged["passed"]},
+        "silence": {"minutes": minutes} if minutes else None,
+        "verdict": "located" if judged["passed"] else "not_enough_evidence", "reason": None,
     }  # fmt: skip
-    matched = int((node[first] >= 0).sum()) if spots else 0
-    located = matched > 0 and spots[0]["probability"] >= LOCATED[matched]
-    out["verdict"], out["reason"] = ("located" if located else "not_enough_evidence"), None
-    if not located:
-        best = f"{spots[0]['probability']:.0%}" if spots and spots[0]["probability"] >= 0.01 else "under 1%"
-        out["reason"] = (
-            "The planes in the flight data do not explain what was heard."
-            if nothing > 0.5 or not spots
-            else f"The best spot is {best} likely, but it rests on one flyover, with nothing to confirm it."
-            if matched == 1 and spots[0]["probability"] >= 0.5
-            else f"Even the best spot is only {best} likely, because other places fit too."
-        )
-    if spots:
-        spot = np.radians([spots[0]["lat"], spots[0]["lon"]])
-        cards, begin = _evidence(nodes, terrain, events, letters, node[first], *spot)
-        out["evidence"] = cards
-        lost = [x for x, i in zip(letters, node[first], strict=True) if i < 0]
+    if not judged["passed"]:
+        out["reason"] = _why_not(judged, len(heard), found)
+    if found.spots:
+        first = found.spots[0]
+        out["evidence"] = _evidence(nodes, terrain, heard, first, part[0])
+        lost = [c["flyover_id"] for c in out["evidence"] if not c["matched"]]
         if lost:
-            name = f"Flyover {lost[0]} matches" if len(lost) == 1 else f"Flyovers {' and '.join(lost)} match"
-            out["edge_warnings"].append(f"{name} no plane in the flight data, which makes the best spot less certain.")
-        out["edge_warnings"] += _edges(request, spots[0], begin, spans[which[first]])
+            name = f"Flyover {lost[0]} matches" if len(lost) == 1 else f"Flyovers {_and(lost)} match"
+            out["edge_warnings"].append(f"{name} no plane in the flight data. Small planes are often missing from it.")
+        out["edge_warnings"] += _edges(request, out["spots"][0], first.start, spanned[order[0]])
     return out
+
+
+def _and(words):
+    return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
+
+
+def _why_not(judged, heard, found):
+    from .everywhere import MAX_LUCK, MIN_PLANES
+
+    planes = judged["planes"]
+    if heard < MIN_PLANES:
+        some = "One flyover is" if heard == 1 else "Two flyovers are"
+        return f"{some} not enough: with fewer than {MIN_PLANES} planes, a chance match can't be told from a real one."
+    if not found.spots or planes == 0:
+        return "The planes in the flight data do not explain what was heard."
+    if planes < MIN_PLANES:
+        return f"Only {planes} of the {heard} flyovers match past flights, and it takes at least {MIN_PLANES}."
+    if judged["luck"] >= MAX_LUCK:
+        return CHANCE
+    return "The planes match, but places too far from each other fit about as well."
 
 
 def _metres(lat, lon, lat0, lon0):
     return R * np.hypot(lat - lat0, (lon - lon0) * np.cos((lat + lat0) / 2))
 
 
-def _spots(lat, lon, share, most=5):
-    """Up to five separate spots, each with all the belief within NEAR, and the row of the best one."""
-    left, found = share.copy(), []
-    for _ in range(3 * most):
-        if not len(left) or left.max() <= 0:
-            break
-        i = int(np.argmax(left))
-        close = _metres(lat, lon, lat[i], lon[i]) < NEAR
-        found.append((float(left[close].sum()), i))
+def _blobs(spots):
+    """Each spot is a bell-shaped blob. Spread its belief over points, for the map and for sums."""
+    from .everywhere import FLOOR_SD
+
+    if not spots:
+        return np.empty(0), np.empty(0), np.empty(0)
+    rings, turns = 12, 24
+    r = np.sqrt(-2 * np.log(1 - (np.arange(rings) + 0.5) / rings))  # each ring holds the same share of the bell
+    a = 2 * np.pi * (np.arange(turns) + 0.5 * (np.arange(rings)[:, None] % 2)) / turns
+    unit = np.stack([(r[:, None] * np.cos(a)).ravel(), (r[:, None] * np.sin(a)).ravel()])
+    lat, lon, share = [], [], []
+    for s in spots:
+        east, north = np.linalg.cholesky(np.asarray(s.cov)[:2, :2] + FLOOR_SD**2 * np.eye(2)) @ unit
+        lat.append(s.lat + north / R)
+        lon.append(s.lon + east / (R * np.cos(s.lat)))
+        share.append(np.full(unit.shape[1], s.mass / unit.shape[1]))
+    return np.concatenate(lat), np.concatenate(lon), np.concatenate(share)
+
+
+def _spots(spots, lat, lon, share, radius, most=5):
+    """Up to five separate places, the best first, each with all the belief within ``near_m`` of it."""
+    near = float(np.clip(radius or NEAR, NEAR, 10 * NEAR))
+    left, out = share.copy(), []
+    for s in spots:
+        if any(_metres(s.lat, s.lon, a, b) < 2 * near for a, b, _ in out):
+            continue
+        close = _metres(lat, lon, s.lat, s.lon) <= near
+        out.append((s.lat, s.lon, float(left[close].sum())))
         left[close] = 0
-    found = sorted((x for x in found if x[0] >= 0.005), reverse=True)[:most]
-    spots = [
-        {"lat": float(np.degrees(lat[i])), "lon": float(np.degrees(lon[i])), "probability": min(p, 1.0)}
-        for p, i in found
+        if len(out) == most:
+            break
+    out = out[:1] + sorted((x for x in out[1:] if x[2] >= 0.005), key=lambda x: -x[2])
+    return [
+        {"lat": float(np.degrees(a)), "lon": float(np.degrees(b)), "probability": min(p, 1.0), "near_m": near}
+        for a, b, p in out
     ]
-    return spots, (found[0][1] if found else None)
 
 
 def _cells(lat, lon, share, size):
@@ -502,7 +630,7 @@ def _cells(lat, lon, share, size):
         col = np.floor(lon / width).astype(np.int64)
         keys, at = np.unique(np.c_[row, col], axis=0, return_inverse=True)
         p = np.bincount(at.ravel(), share)
-        if len(p) <= MAX_CELLS or size >= 8000:
+        if (p > 5e-4 * p.max()).sum() <= MAX_CELLS or size >= 8000:
             break
         size *= 2
     top = np.argsort(-p)[:MAX_CELLS]
@@ -513,57 +641,53 @@ def _cells(lat, lon, share, size):
     return {"cell_m": size, "cells": cells, "spread": max(0.0, 1 - float(p[top].sum()))}
 
 
-def _evidence(nodes, terrain, events, letters, matched, lat, lon):
+def _evidence(nodes, terrain, heard, spot, offset):
     """Each flyover as heard, next to what its matched aircraft would sound like from this spot."""
     from .physics import heard_curve
     from .tracks import path_about
 
-    ground = float(terrain(np.degrees(lat), np.degrees(lon))[0])
-    heard, begins = {}, []
-    for k, (event, i) in enumerate(zip(events, matched, strict=True)):
-        if i < 0:
+    n, begin = nodes, spot.start - offset
+    ground = float(terrain(np.degrees(spot.lat), np.degrees(spot.lon))[0])
+    cards = []
+    for x, track in zip(heard, spot.tracks, strict=True):
+        event = x.event
+        card = {
+            "flyover_id": x.letter, "matched": False, "echo": x.echo, "measured_curve": np.round(x.points, 2).tolist(),
+            "measured": {"closest_time_s": float(x.tca)}
+            | ({"tau_s": float(event.tau)} if x.echo else {"speed_ms": float(event.v), "distance_m": float(event.d)}),
+        }  # fmt: skip
+        cards.append(card)
+        if track < 0:
             continue
-        n = nodes
-        t, pos = path_about(int(i), n.track, n.t, n.lat, n.lon, n.z, lat, lon, 28, 20)
+        mine = np.flatnonzero((n.track == track) & (np.abs(n.t - begin - x.tca) < 90))
+        if not len(mine):
+            continue
+        i = int(mine[np.argmin(_metres(n.lat[mine], n.lon[mine], spot.lat, spot.lon))])
+        t, pos = path_about(i, n.track, n.t, n.lat, n.lon, n.z, spot.lat, spot.lon, 28, 20)
         if len(t) < 15:
             continue
         pos[:, 2] -= ground
-        heard[k] = (*heard_curve(t, pos), t, pos)
-        begins.append(heard[k][0][np.argmin(heard[k][2])] - event.tca)
-
-    def misfit(k, begin):
-        """Expected pitch at the measured times, with the engine's own pitch left free."""
-        event, (ta, ratio, *_) = events[k], heard[k]
-        shape = np.log(np.interp(event.t + begin, ta, ratio))
-        curve = np.exp(shape + np.mean(np.log(event.f) - shape))
-        return curve, float(np.sqrt(np.mean((curve - event.f) ** 2)))
-
-    begin = None
-    if heard:  # one start time for the whole recording
-        tries = np.median(begins) + np.arange(-6, 6.01, 0.1)
-        begin = float(min(tries, key=lambda b: sum(misfit(k, b)[1] ** 2 for k in heard)))
-    cards = []
-    for k, (event, letter) in enumerate(zip(events, letters, strict=True)):
-        card = {
-            "flyover_id": letter, "matched": k in heard,
-            "measured": {"speed_ms": float(event.v), "distance_m": float(event.d), "closest_time_s": float(event.tca)},
-            "measured_curve": np.c_[event.t, event.f].round(2).tolist(),
+        ta, ratio, far = heard_curve(t, pos)[:3]
+        k = int(np.argmin(far))
+        speed = float(np.linalg.norm(np.gradient(pos, t, axis=0), axis=1)[k])
+        closest = float(ta[k] - begin)
+        at, pitch = np.array(x.points, float).T
+        if x.echo:  # the band sinks and climbs with the distance
+            low = np.exp(np.mean(np.log(pitch) - 0.5 * np.log1p(((at - x.tca) / event.tau) ** 2)))
+            curve = low * np.sqrt(1 + ((at - closest) / (far[k] / speed)) ** 2)
+        else:  # the engine's own pitch is unknown, so only the shape is compared
+            shape = np.log(np.interp(at + begin, ta, ratio))
+            curve = np.exp(shape + np.mean(np.log(pitch) - shape))
+            card["fit_error_hz"] = round(float(np.sqrt(np.mean((curve - pitch) ** 2))), 2)
+        card |= {
+            "matched": True, "icao": str(n.icao[track]), "type": str(n.type[track]) or None,
+            "altitude_m": round(float(pos[k, 2])), "predicted_curve": np.c_[at, curve].round(2).tolist(),
+            "predicted": {
+                "speed_ms": speed, "distance_m": float(far[k]), "tau_s": float(far[k]) / speed,
+                "closest_time_s": closest,
+            },
         }  # fmt: skip
-        if k in heard:
-            ta, _, far, t, pos = heard[k]
-            j, i = int(np.argmin(far)), int(matched[k])
-            curve, error = misfit(k, begin)
-            speed = np.linalg.norm(np.gradient(pos, t, axis=0), axis=1)[j]
-            card |= {
-                "icao": str(nodes.icao[nodes.track[i]]), "type": str(nodes.type[nodes.track[i]]) or None,
-                "altitude_m": round(float(pos[j, 2])), "fit_error_hz": round(error, 2),
-                "predicted": {
-                    "speed_ms": float(speed), "distance_m": float(far[j]), "closest_time_s": float(ta[j] - begin),
-                },
-                "predicted_curve": np.c_[event.t, curve].round(2).tolist(),
-            }  # fmt: skip
-        cards.append(card)
-    return cards, begin
+    return cards
 
 
 def _edges(request, spot, begin, span):
@@ -573,8 +697,7 @@ def _edges(request, spot, begin, span):
         far = inputs.distance_km(spot["lat"], spot["lon"], area["lat"], area["lon"])
         if far > 0.9 * area["radius_km"]:
             out.append("The best spot is at the edge of your circle. The real one may be outside it.")
-    if begin is not None:
-        a, b = span
-        if min(begin - a, b - begin) < 0.05 * (b - a):
-            out.append("The best start time is at the edge of your time span. The real one may be outside it.")
+    a, b = span
+    if b - a > 2 * CLOCK + 1 and min(begin - a, b - begin) < 0.05 * (b - a):
+        out.append("The best start time is at the edge of your time span. The real one may be outside it.")
     return out

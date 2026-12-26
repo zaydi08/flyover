@@ -44,6 +44,7 @@ def main():
     rows = [r for r in csv.DictReader(open(a.data / "sample_meta.csv")) if r["class"] == "1"]
     kinds = {"Turboprop": "Turboprop", "Piston": "Piston propeller", "Turbofan": "Jet"}
     tuned = {r["filename"] for r in csv.DictReader(open(Path(__file__).parent / "detect_tuning_clips.csv"))}
+    tuned |= {r["filename"] for r in csv.DictReader(open(Path(__file__).parent / "detect_viewed_clips.csv"))}
     # Clips from the training half that were never used, then the test half, which an earlier version was also run on.
     new = [r for r in rows if r["train-test"] == "train" and r["engtype"] != "Turbofan"]
     rows = [r for r in new if r["filename"] not in seen | tuned] + [

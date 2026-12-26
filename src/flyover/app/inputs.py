@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 DATA = Path(__file__).parent / "web" / "geo"
 R_KM = 6371.0088
 
-EXACT_HALF_MIN = 1
+EXACT_HALF_MIN = 2.5  # real recorder clocks were up to 2 minutes off
 ROUGH_MIN_HALF_MIN, ROUGH_MAX_HALF_MIN = 1, 12 * 60
 UPLOAD_DEFAULT_HOURS, UPLOAD_MAX_HOURS = 6, 14 * 24
 RADIUS_MIN_KM, RADIUS_MAX_KM = 1, 1000

@@ -1,5 +1,5 @@
 import { $, call, clock, h, s } from './bridge.js';
-import { Spectrogram } from './spectrogram.js';
+import { LETTERS, Spectrogram } from './spectrogram.js';
 
 const STEPS = ['recording', 'hints', 'flyovers', 'result'];
 const state = { recording: null, request: null, estimate: null, result: null, place: null, states: [], stateNames: {}, hasEngine: false };
@@ -7,7 +7,7 @@ let maps = {}, FlyoverMap;
 
 const number = (x, digits = 0) => x.toLocaleString('en-US', { maximumFractionDigits: digits });
 const rough = (x) => number(x, x < 10 ? 1 : 0);
-const percent = (p) => (p > 0 && p < 0.01 ? 'under 1%' : `${Math.round(p * 100)}%`);
+const percent = (p) => (p > 0 && p < 0.01 ? 'under 1%' : p > 0.99 ? 'over 99%' : `${Math.round(p * 100)}%`);
 const chosen = (name) => $(`input[name=${name}]:checked`).value;
 const pick = (name, value) => { $(`input[name=${name}][value="${value}"]`).checked = true; };
 
@@ -81,11 +81,12 @@ async function opened(answer) {
   for (const id of ['hints', 'flyovers', 'result']) $(`#sum-${id}`).textContent = '';
   $('#sample-note').hidden = !r.sample;
   fillHints(answer);
-  gram.boxes = answer.boxes ?? [];
+  gram.boxes = (answer.boxes ?? []).map((b) => ({ kind: 'propeller', ...b }));
   gram.cuts = [];
   listFinds(null);
   $('#unedited').value = r.sample ? 'yes' : '';
-  $('#fmax').value = '0';
+  gram.hooks.band('propeller');
+  $('#band').hidden = !state.recording.jets;
   listBoxes(); listCuts();
   go('hints');
   await check();
@@ -247,7 +248,7 @@ function sizes(answer) {
   };
   state.estimate = answer?.estimate ?? null;
   $('#data-problem').textContent = state.estimate?.problem ?? '';
-  if (!answer) { for (const id of ['area', 'hours', 'aircraft', 'run', 'data']) put(id); $('#saving').textContent = $('#outlook').textContent = ''; return; }
+  if (!answer) { for (const id of ['area', 'hours', 'aircraft', 'run', 'data']) put(id); $('#saving').textContent = ''; return; }
   const { request, estimate, saving } = answer, minutes = request.hours * 60;
   put('area', request.area.area_km2 && `${number(request.area.area_km2)} km²`, 'Everywhere covered');
   put('hours', minutes < 60 ? `${rough(minutes)} min` : `${rough(request.hours)} h`);
@@ -259,27 +260,14 @@ function sizes(answer) {
   const tip = saving && saving.factor >= 3 && (saving.detail === 'time'
     ? `Knowing the exact start time would shrink this search the most, about ${number(saving.factor)} times.`
     : `Knowing the place to within 50 km would shrink this search the most, about ${number(saving.factor)} times.`);
-  $('#saving').textContent = [...request.warnings, tip].filter(Boolean).join(' ');
-  $('#outlook').textContent = forecast(answer.outlook);
+  const loose = !state.recording?.sample && answer.tested === false && 'With these hints, Flyover can only show possible places. To confirm one, it needs a start time known to 5 minutes and an area of 50 km or less.';
+  $('#saving').textContent = [...request.warnings, loose || tip].filter(Boolean).join(' ');
 }
 
 /** What still has to be fetched, or null when the days are already here. */
 function download(estimate) {
   if (!estimate?.download_days?.length) return null;
   return estimate.download_bytes == null ? 'Needs the internet' : `${(estimate.download_bytes / 1e9).toFixed(1)} GB to download`;
-}
-
-/** The tested verdicts in one sentence, such as "one flyover is usually not enough, two are sometimes enough". */
-function forecast(outlook) {
-  if (!outlook) return '';
-  const words = { works: 'usually enough', shaky: 'sometimes enough', fails: 'usually not enough' }, names = { 1: 'one flyover', 2: 'two', 3: 'three' };
-  const groups = [];
-  for (const [n, verdict] of outlook.verdicts) {
-    if (groups.at(-1)?.verdict === verdict) groups.at(-1).names.push(names[n]); else groups.push({ verdict, names: [names[n]] });
-  }
-  const text = groups.map((g) => `${g.names.join(g.names.length > 2 ? ', ' : ' or ')} ${g.names.length > 1 || g.names[0] !== names[1] ? 'are' : 'is'} ${words[g.verdict]}`).join(', ');
-  const start = outlook.beyond ? 'These hints are wider than anything tested. Even with narrower ones, in simulations, ' : 'In simulations with hints like these, ';
-  return `${start}${text}.`;
 }
 
 for (const e of document.querySelectorAll('#time-mode input, #place-mode input')) e.addEventListener('change', () => { showFields(); check(); });
@@ -344,8 +332,13 @@ function listStates() {
 
 // ---------------------------------------------------------------- 3. flyovers
 
+const HOW = {
+  propeller: 'Drag around a line that slopes down from left to right. That fall in pitch is a plane passing.',
+  jet: 'Drag around a line that slopes down, or across a whole U: bands that sink, turn and climb again as a jet passes.',
+};
 const gram = new Spectrogram($('#gram'), $('#overview'), {
-  load: (t0, t1, columns) => call('spectrogram', t0, t1, columns),
+  load: (t0, t1, columns, band) => call('spectrogram', t0, t1, columns, band),
+  band: (band) => { pick('band', band); $('#how').textContent = HOW[band]; $('#fmax').value = '0'; $('#fmax-row').hidden = band === 'jet'; },
   sharper: () => !state.recording?.sample,
   changed: attempt(async (box) => { stale(); listBoxes(); await trace(box); }),
   selected: () => listBoxes(),
@@ -379,20 +372,23 @@ function trouble(box) {
 }
 const usable = () => gram.boxes.filter((b) => trouble(b) === '');
 
+/** Select a box from the table, and show the band it is in. */
+const choose = attempt(async (box) => { gram.select(box.id); await gram.setBand(box.kind); });
+
 let redrawing = false;
 function listBoxes() {
   const names = [...new Set(gram.boxes.map((b) => b.flyover))].sort();
   $('#sum-flyovers').textContent = names.length ? `${names.length} boxed` : '';
   refreshLocate();
   if (!gram.boxes.length) {
-    return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. Three or more flyovers narrow the spot far better than one.'));
+    return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. It takes at least three planes to name a place, and more are better.'));
   }
   // A trace can finish while someone is typing, so a half-typed number survives the redraw.
   const active = document.activeElement?.dataset?.cell, typed = document.activeElement?.value;
-  const free = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((c) => !names.includes(c));
+  const free = LETTERS.find((c) => !names.includes(c));
   const cell = (box, key, label, digits) => h('input', {
     type: 'number', value: box[key].toFixed(digits), step: digits ? 0.1 : 1, 'aria-label': label, 'data-cell': box.id + key,
-    onfocus: () => { if (gram.selected !== box.id) gram.select(box.id); },
+    onfocus: () => { if (gram.selected !== box.id) choose(box); },
     onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); },
     onblur: (e) => {
       const value = e.target.valueAsNumber;
@@ -402,7 +398,7 @@ function listBoxes() {
   });
   const rows = [...gram.boxes].sort((a, b) => a.t_start_s - b.t_start_s).map((box) => {
     const bad = trouble(box);
-    return h('tr', { className: box.id === gram.selected ? 'selected' : '', onclick: (e) => { if (!e.target.closest('input, select, button')) gram.select(box.id); } },
+    return h('tr', { className: box.id === gram.selected ? 'selected' : '', onclick: (e) => { if (!e.target.closest('input, select, button')) choose(box); } },
       h('td', {}, h('select', { 'aria-label': 'Plane', onchange: (e) => { box.flyover = e.target.value; gram.hooks.changed(box); } },
         [...names, free].filter(Boolean).map((n) => h('option', { value: n, selected: n === box.flyover }, n)))),
       h('td', {}, cell(box, 't_start_s', 'Start, seconds', 1), ' to ', cell(box, 't_end_s', 'End, seconds', 1)),
@@ -437,16 +433,18 @@ async function suggestPlanes(recording) {
   try { ({ finds } = await call('suggest')); } catch { /* boxing by hand still works */ }
   if (state.recording === recording) listFinds(finds);
 }
-function listFinds(finds) {
-  if (!finds) return $('#finds').replaceChildren();
+function listFinds(finds, handled = false) {
+  if (!finds || (handled && !finds.length)) return $('#finds').replaceChildren();
   if (!finds.length && state.recording.duration_s < 12) return $('#finds').replaceChildren(`This recording is ${Math.round(state.recording.duration_s)} seconds long, which is too short to measure a passing plane. Use one that keeps going while the plane comes and goes.`);
-  if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed. Jets are mostly missed, because they make a rushing noise rather than a steady tone, and faint planes can be missed too. Without a tone that falls as a plane passes, Flyover cannot find the spot. If you see a line that slopes down, box it.');
-  const rest = (f) => listFinds(finds.filter((x) => x !== f));
-  $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), h('ul', { className: 'chips' }, finds.map((f) => {
-    const { box } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
-    return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'} at ${clock(f.time_s)}`,
-      h('button', { type: 'button', className: 'plain', onclick: () => gram.show(middle - half, middle + half) }, 'Look'),
-      h('button', { type: 'button', className: 'plain', onclick: () => { gram.accept(box); gram.show(middle - half, middle + half); rest(f); } }, 'Add'),
+  if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed: high or distant ones, and many jets, leave no tone that stands out. Flyover needs a tone that falls as a plane passes, or the ripple of its echo. If you see a line that slopes down, box it.');
+  const rest = (f) => listFinds(finds.filter((x) => x !== f), true);
+  const likely = finds.filter((f) => f.confidence === 'likely');
+  const all = likely.length > 1 && h('button', { type: 'button', onclick: () => { listFinds(finds.filter((f) => !likely.includes(f)), true); for (const f of likely) gram.accept(f.box, f.kind ?? 'propeller', f.confidence); } }, `Add all ${likely.length} likely ones`);
+  $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), ...[all].filter(Boolean), h('ul', { className: 'chips' }, finds.map((f) => {
+    const { box, kind = 'propeller' } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
+    return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'}${kind === 'jet' ? ', probably a jet,' : ''} at ${clock(f.time_s)}`,
+      h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { await gram.setBand(kind); gram.show(middle - half, middle + half); }) }, 'Look'),
+      h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { rest(f); gram.accept(box, kind, f.confidence); await gram.setBand(kind); gram.show(middle - half, middle + half); }) }, 'Add'),
       h('button', { type: 'button', className: 'plain', 'aria-label': `Dismiss the find at ${clock(f.time_s)}`, onclick: () => rest(f) }, '×'));
   })));
 }
@@ -467,6 +465,7 @@ $('#zoom-in').addEventListener('click', () => {
 });
 $('#zoom-out').addEventListener('click', () => gram.zoom(1 / 0.6));
 $('#zoom-fit').addEventListener('click', () => gram.show(0, gram.duration));
+for (const r of document.querySelectorAll('input[name=band]')) r.addEventListener('change', attempt(() => gram.setBand(r.value)));
 $('#fmax').addEventListener('change', (e) => gram.setTop(Number(e.target.value)));
 
 function refreshLocate() {
@@ -529,30 +528,31 @@ $('#cancel').addEventListener('click', () => call('cancel'));
 // ---------------------------------------------------------------- 4. result
 
 async function showResult(r) {
-  // On real recordings the percentages have been wrong, so they show only once wrong dates were clearly beaten.
-  const trusted = r.simulated || r.chance?.passed === true;
+  // On real recordings the percentages have been wrong, so they show only once chance was clearly beaten.
+  const maybe = r.verdict === 'possible';
+  const trusted = r.simulated || (r.verdict === 'located' && r.chance?.passed === true);
   const located = trusted && r.verdict === 'located', nothing = r.verdict === 'no_flight_data', first = r.spots[0];
   const area = (level) => { const a = r.regions.find((x) => x.level === level)?.area_km2; return a == null ? 'Not reached' : a < 0.1 ? 'Under 0.1 km²' : `${rough(a)} km²`; };
   const beaten = r.chance?.wrong_date_scores?.filter((x) => x < r.chance.score).length, runs = r.chance?.wrong_date_scores?.length;
-  $('#sum-result').textContent = located ? `Near ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence';
+  $('#sum-result').textContent = located ? `Near ${first.near.label}` : maybe ? 'Possible, not confirmed' : nothing ? 'No flight data here' : 'Not enough evidence';
   pick('region', '1');
   $('#region-filter').hidden = !trusted;
 
   const verdict = h('div', { className: 'verdict' },
     h('span', { className: 'tag' }, r.simulated ? 'Simulated' : 'Unproven'),
-    h('h2', {}, located ? `Most likely ${first.near.km} km from ${first.near.label}` : nothing ? 'No flight data here' : 'Not enough evidence'),
+    h('h2', {}, located ? `Within about ${reach(first.near_m)} of a spot near ${first.near.label}` : nothing ? 'No flight data here' : maybe ? 'Possible, not confirmed' : 'Not enough evidence'),
     h('p', {}, located
-      ? `Spot 1 is ${percent(first.probability)} likely${r.spots.length > 1 ? `, and ${r.spots.length - 1} other spot${r.spots.length > 2 ? 's' : ''} also fit` : ''}.`
+      ? `${r.planes} planes match there. Spot 1 is ${first.near.km} km from ${first.near.label}, and the area around it is ${percent(first.probability)} likely${r.spots.length > 1 ? `. ${r.spots.length - 1} other place${r.spots.length > 2 ? 's' : ''} also fit` : ''}.`
       : nothing ? `${r.reason} This says nothing about whether the sound could be matched.`
         : !trusted && r.spots.length ? 'The map shows where the sound could fit, not where it was recorded.'
           : `${r.reason ?? ''} The map shows where the sound could fit, not an answer.`));
-  const doubt = !trusted && r.spots.length > 0 && h('div', { className: 'warn', id: 'doubt' }, h('b', {}, 'Do not trust these places'),
-    'On real recordings this search has been sure of places more than 1,000 km from the right one. ',
-    r.chance ? 'Flights from wrong dates fit this sound about as well.' : 'It cannot yet compare its answer with wrong dates, which would show a chance match.');
-  const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
+  const doubt = !trusted && r.spots.length > 0 && h('div', { className: 'warn', id: 'doubt' }, h('b', {}, maybe ? 'Check before you trust this' : 'Do not trust these places'),
+    `${maybe ? '' : 'They only show where the sound could fit. '}${r.reason ?? ''}`);
+  const warnings = (r.edge_warnings ?? []).map((w) => h('div', { className: 'warn' }, String(w), /at the edge/.test(w) && h('button', { type: 'button', onclick: () => go('hints') }, 'Change time or place')));
+  const quiet = r.silence && h('p', { id: 'silence' }, `Silence counted too. In the ${rough(r.silence.minutes)} minutes that could be judged, a place lost ground for each plane that should have been heard there but was not.`);
   const stats = h('dl', { className: 'stats' },
     h('div', {}, h('dt', {}, '50% region'), h('dd', {}, area(0.5))), h('div', {}, h('dt', {}, '90% region'), h('dd', {}, area(0.9))));
-  const sections = [verdict, doubt, ...warnings, !nothing && trusted && h('section', {}, stats,
+  const sections = [verdict, doubt, quiet, ...warnings, !nothing && trusted && h('section', {}, stats,
     r.spread >= 0.05 && h('p', {}, `There is a ${percent(r.spread)} chance it is somewhere else in the area entirely.`),
     h('p', {}, r.simulated ? 'These figures come from a simulation and say nothing about accuracy on real recordings.' : 'Treat the spot as a lead to check, not an answer.'))].filter(Boolean);
 
@@ -562,13 +562,13 @@ async function showResult(r) {
       const bar = h('span', { className: 'bar' });
       bar.style.width = `${(spot.probability / most) * 100}%`;
       return h('li', {}, h('button', { type: 'button', onclick: async () => (await map('result-map')).go(spot) },
-        h('b', {}, String(i + 1)), h('span', {}, `${spot.near.km} km from ${spot.near.label}`), trusted && h('span', {}, percent(spot.probability)), trusted && bar,
+        h('b', {}, String(i + 1)), h('span', {}, `${spot.near.km} km from ${spot.near.label}${spot.near_m ? `, within ${reach(spot.near_m)}` : ''}`), trusted && h('span', {}, percent(spot.probability)), trusted && bar,
         h('small', {}, `${spot.lat.toFixed(4)}, ${spot.lon.toFixed(4)}`)));
     })), r.true_spot && h('p', {}, `The diamond on the map is where the simulated listener really was, ${distance(first, r.true_spot)} from spot 1.`)));
   }
   if (runs) {
     sections.push(h('section', { className: 'chance' }, h('h3', {}, 'Could this be chance?'),
-      h('p', {}, `The same search was run ${runs} times on ${r.simulated ? 'made-up skies' : 'wrong dates'}. This match scored higher than ${beaten} of them.`), chancePlot(r.chance)));
+      h('p', {}, `The search was repeated ${runs} times with the same sounds at shuffled times, when no real match is possible. This match scored higher than ${beaten} of them.`), chancePlot(r.chance)));
   }
   if (r.evidence?.length) {
     sections.push(h('section', {}, h('h3', {}, trusted ? 'Matched aircraft' : 'Aircraft that could fit'),
@@ -581,6 +581,9 @@ async function showResult(r) {
   view.setArea(state.request.area, false);
   await view.setResult(r, (i) => view.go(r.spots[i]));
 }
+
+/** A radius, rounded up so that it never claims too much. */
+const reach = (m) => (m < 1000 ? `${Math.ceil(m / 100) * 100} m` : `${number(Math.ceil(m / 100) / 10, 1)} km`);
 
 function distance(a, b) {
   const y = (a.lat - b.lat) * 111.195, x = (a.lon - b.lon) * 111.195 * Math.cos((a.lat * Math.PI) / 180), km = Math.hypot(x, y);
@@ -614,7 +617,7 @@ function planeCard(e) {
     e.measured_curve && curvePlot(e.measured_curve, e.predicted_curve),
     e.measured_curve && h('div', { className: 'key' }, h('span', {}, h('i', { className: 'dot' }), 'Heard'), e.predicted_curve && h('span', {}, h('i', { className: 'line' }), 'Expected')),
     h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, ''), h('td', {}, h('small', {}, 'Heard')), p && h('td', {}, h('small', {}, 'Flight data')))),
-      h('tbody', {}, row('Speed', 'speed_ms', (v) => `${number(v * 3.6)} km/h`), row('Closest distance', 'distance_m', (v) => `${number(v)} m`), row('Closest at', 'closest_time_s', clock))),
+      h('tbody', {}, row('Speed', 'speed_ms', (v) => `${number(v * 3.6)} km/h`), row('Closest distance', 'distance_m', (v) => `${number(v)} m`), e.echo && row('Distance ÷ speed', 'tau_s', (v) => `${rough(v)} s`), row('Closest at', 'closest_time_s', clock))),
     e.fit_error_hz != null && h('small', {}, `Typical gap between the two curves: ${e.fit_error_hz} Hz`));
 }
 
@@ -643,6 +646,7 @@ for (const e of document.querySelectorAll('input[name=region]')) e.addEventListe
 
 const started = call('start').then((info) => {
   state.hasEngine = info.has_engine;
+  $('#version').textContent = `Version ${info.version}`;
   state.stateNames = Object.fromEntries(info.states.map((x) => [x.code, x.name]));
   $('#state').append(...info.states.map((x) => h('option', { value: x.code }, x.name)));
   $('#samples').replaceChildren(...info.samples.map((x) => h('li', {}, h('button', { type: 'button', onclick: () => openSample(x.id) }, x.title))));

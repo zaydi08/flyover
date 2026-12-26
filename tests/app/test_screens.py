@@ -3,6 +3,8 @@
 FLYOVER_CHROMIUM can point at a browser to use instead of Playwright's own.
 """
 
+import base64
+import json
 import math
 import os
 import shutil
@@ -69,7 +71,10 @@ def page(browser, address):
     assert not crashes
 
 
-def sample(page, title="Two flyovers, time known to 30 minutes"):
+SIX = "Six flyovers, time known to 30 minutes"
+
+
+def sample(page, title=SIX):
     page.locator("#samples").get_by_text(title, exact=True).click()
     page.wait_for_selector("#to-flyovers:enabled")
 
@@ -77,9 +82,9 @@ def sample(page, title="Two flyovers, time known to 30 minutes"):
 def flyovers(page):
     sample(page)
     page.click("#to-flyovers")
-    page.wait_for_function("document.querySelectorAll('#boxes tbody tr').length === 2")
+    page.wait_for_function("document.querySelectorAll('#boxes tbody tr').length === 6")
     page.wait_for_function(
-        "[...document.querySelectorAll('#boxes td')].filter(e => e.textContent === 'Curve found').length === 2"
+        "[...document.querySelectorAll('#boxes td')].filter(e => e.textContent === 'Curve found').length === 6"
     )
     page.wait_for_timeout(100)
 
@@ -110,8 +115,8 @@ def test_a_file_needs_permission_first(page):
 @pytest.mark.parametrize(
     "title, heading",
     [
-        ("Two flyovers, time known to 30 minutes", "Most likely"),
-        ("Three flyovers, time known to 2 hours", "Most likely"),
+        (SIX, "Within about"),
+        ("Ten flyovers, time known to 2 hours", "Within about"),
         ("One flyover, time known to 2 hours", "Not enough evidence"),
     ],
 )
@@ -130,8 +135,8 @@ def test_samples_reach_a_labelled_result(page, title, heading):
 def test_draw_move_resize_and_remove_a_box(page):
     flyovers(page)
     drag(page, (500, 60), (620, 120))
-    assert rows(page).count() == 3
-    assert page.locator("#boxes tr.selected select").input_value() == "C"
+    assert rows(page).count() == 7
+    assert page.locator("#boxes tr.selected select").input_value() == "G"
     start = page.locator("#boxes tr.selected input").first
     before = float(start.input_value())
     drag(page, (560, 90), (600, 90))  # the middle moves the whole box
@@ -140,13 +145,16 @@ def test_draw_move_resize_and_remove_a_box(page):
     drag(page, (540, 60), (520, 60))  # a corner resizes it
     assert float(start.input_value()) < moved - 3
     page.locator("#gram").press("Delete")
-    assert rows(page).count() == 2
+    assert rows(page).count() == 6
 
 
 def test_a_box_over_the_same_moments_joins_that_plane(page):
     flyovers(page)
-    drag(page, (205, 200), (270, 255))
-    assert rows(page).count() == 3
+    edges = [float(x.input_value()) for x in rows(page).first.locator("input").all()[:2]]
+    width = page.locator("#gram").bounding_box()["width"]
+    left, right = (52 + t / 1073 * (width - 52) for t in edges)  # the recording is 1073 s long
+    drag(page, (left + 3, 200), (right - 3, 255))
+    assert rows(page).count() == 7
     assert page.locator("#boxes tr.selected select").input_value() == "A"
 
 
@@ -156,6 +164,7 @@ def test_typing_box_edges_and_a_bad_box(page):
     first.nth(0).click()  # selects the box, which redraws the table
     first.nth(0).fill("20")
     first.nth(0).press("Tab")
+    page.wait_for_function("!document.querySelector('#boxes').textContent.includes('Tracing')")  # it redraws the table
     first.nth(1).fill("24")
     first.nth(1).press("Tab")
     page.wait_for_selector("#boxes .bad")
@@ -168,7 +177,7 @@ def test_marking_and_removing_a_cut(page):
     r = page.locator("#gram").bounding_box()
     page.mouse.click(r["x"] + 400, r["y"] + 100)
     assert page.locator("#cuts li").count() == 1
-    assert rows(page).count() == 2
+    assert rows(page).count() == 6
     page.locator("#cuts button").click()
     assert page.locator("#cuts li").count() == 0
 
@@ -202,7 +211,7 @@ def test_a_zone_that_no_longer_fits_is_dropped(page):
     sample(page)
     choose(page, "place-mode", "country")
     page.wait_for_selector("#zone-row:visible")
-    page.select_option("#zone", "America/Los_Angeles")
+    page.select_option("#zone", "America/New_York")
     page.wait_for_selector("#to-flyovers:enabled")
     choose(page, "place-mode", "near")
     page.wait_for_selector("#zone-row", state="hidden")
@@ -312,6 +321,20 @@ def test_a_real_file_shows_no_percentages_until_wrong_dates_are_beaten(page, cha
     assert "%" not in page.locator("#findings").inner_text() and page.locator("#region-filter").is_hidden()
 
 
+def test_a_match_from_a_wide_search_is_possible_not_confirmed(page):
+    sample(page)
+    page.click("#to-flyovers")
+    spot = {"lat": 33.4, "lon": -112.1, "probability": 0.97, "near": {"km": 4, "label": "Phoenix, AZ"}, "near_m": 3300}
+    chance = {"score": 9, "wrong_date_scores": [1, 2], "passed": True}
+    result = {**ANSWER, "verdict": "possible", "reason": "Too wide.", "spots": [spot], "chance": chance}
+    page.route("**/api/locate", lambda r: r.fulfill(json={"ok": True, "state": "done", "result": result}))
+    page.click("#locate")
+    page.wait_for_selector("#doubt")
+    assert page.locator("#findings h2").inner_text() == "Possible, not confirmed"
+    text = page.locator("#findings").inner_text()
+    assert "%" not in text and "within 3.3 km" in text
+
+
 def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")
@@ -335,6 +358,35 @@ def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     assert page.locator("#finds li").count() == 1 and rows(page).count() == 1
     page.locator("#finds li button").last.click()
     assert page.locator("#finds li").count() == 0 and rows(page).count() == 1
+    assert page.locator("#finds").inner_text() == ""  # not "no plane was found"
+
+
+def test_all_likely_finds_can_be_added_at_once(page, tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    path = tmp_path / "quiet.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(2 * 8000 * 120))
+    finds = [
+        {
+            "time_s": t,
+            "confidence": c,
+            "box": {"t_start_s": t - 10, "t_end_s": t + 10, "f_low_hz": 90, "f_high_hz": 140},
+        }
+        for t, c in ((20, "likely"), (50, "possible"), (90, "likely"))
+    ]
+    page.route("**/api/suggest", lambda r: r.fulfill(json={"ok": True, "finds": finds}))
+    page.check("#permission")
+    page.evaluate("path => window.flyoverDrop(path)", str(path))
+    page.fill("#date", "2026-12-23")
+    page.fill("#time", "15:00")
+    page.fill("#place", "Phoenix, AZ")
+    page.locator("#place-list li").first.click()
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.click("#to-flyovers")
+    page.get_by_text("Add all 2 likely ones").click()
+    assert page.locator("#finds li").count() == 1 and rows(page).count() == 2
 
 
 def test_a_box_that_cannot_be_used_keeps_the_search_off(page, tmp_path):
@@ -372,3 +424,75 @@ def test_a_box_that_cannot_be_used_keeps_the_search_off(page, tmp_path):
     assert "None of these" in page.locator("#locate-why").inner_text()
     page.select_option("#unedited", "yes")
     assert page.locator("#boxes .bad").count() == 0
+
+
+def test_jets_have_their_own_picture_and_boxes(page, tmp_path):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    path = tmp_path / "quiet.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(2 * 8000 * 60))
+    asked, posted = [], []
+    gram = {
+        "image": base64.b64encode(bytes(400)).decode(),
+        "rows": 20,
+        "cols": 20,
+        "t0_s": 0,
+        "dt_s": 3,
+        "duration_s": 60,
+    }
+
+    def picture(route):
+        band = json.loads(route.request.post_data)[3]
+        asked.append(band)
+        low, high = {"propeller": (20, 1000), "jet": (200, 5000)}[band]
+        route.fulfill(json={"ok": True, **gram, "f0_hz": low, "df_hz": (high - low) / 20})
+
+    def traced(route):
+        box = json.loads(route.request.post_data)[0]
+        posted.append(box)
+        points = [[box["t_start_s"], box["f_high_hz"], 1], [box["t_end_s"], box["f_low_hz"], 1]]
+        route.fulfill(json={"ok": True, "trace": {"ok": True, "points": points, "warnings": []}})
+
+    edges = {"t_start_s": 10, "t_end_s": 40, "f_low_hz": 2000, "f_high_hz": 3500}
+    recording = {"name": "a.wav", "sample": False, "duration_s": 60, "jets": True}
+    page.route("**/api/open_path", lambda r: r.fulfill(json={"ok": True, "recording": recording}))
+    page.route("**/api/spectrogram", picture)
+    page.route("**/api/trace", traced)
+    page.route("**/api/cuts", lambda r: r.fulfill(json={"ok": True, "cuts": [], "maybe": []}))
+    finds = [{"time_s": 25, "confidence": "likely", "kind": "jet", "box": edges}]
+    page.route("**/api/suggest", lambda r: r.fulfill(json={"ok": True, "finds": finds}))
+    page.check("#permission")
+    page.evaluate("path => window.flyoverDrop(path)", str(path))
+    page.fill("#date", "2026-12-23")
+    page.fill("#time", "15:00")
+    page.fill("#place", "Phoenix, AZ")
+    page.locator("#place-list li").first.click()
+    page.wait_for_selector("#to-flyovers:enabled")
+    page.click("#to-flyovers")
+    drag(page, (200, 60), (500, 120))
+    assert "Likely, probably a jet, at" in page.locator("#finds li").inner_text()
+    page.locator("#finds li").get_by_text("Add").click()
+    page.wait_for_function("document.querySelectorAll('#boxes tbody tr').length === 2")
+    assert page.locator("input[name=band][value=jet]").is_checked() and asked[-1] == "jet"
+    assert [b["kind"] for b in posted] == ["propeller", "jet"]
+    assert (posted[1]["f_low_hz"], posted[1]["f_high_hz"]) == (2000, 3500)
+    assert posted[1]["flyover"] == "B"  # the same moments, but another kind of plane
+    low = page.locator("#boxes tr:not(.selected) input").nth(2)
+    low.click()  # a box in the other band brings its picture back, and keeps its own pitch limits
+    page.wait_for_function("document.querySelector('input[name=band][value=propeller]').checked")
+    assert posted[0]["f_high_hz"] <= 1000
+    # Zooming while the other picture is on its way must not leave the wrong one on screen.
+    page.click("#zoom-in")
+    choose(page, "band", "jet")
+    page.click("#zoom-in")
+    page.wait_for_timeout(600)
+    r = page.locator("#gram").bounding_box()
+    page.mouse.move(r["x"] + 300, r["y"] + 20)
+    assert int(page.locator("#readout").inner_text().split()[-2]) > 1000
+
+
+def test_the_version_is_on_screen(page):
+    page.wait_for_selector("#version:not(:empty)")
+    assert page.locator("#version").inner_text() == "Version 3"

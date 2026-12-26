@@ -23,13 +23,13 @@ from pathlib import Path
 
 import numpy as np
 
-READY = "https://github.com/zaydi08/flyover/releases/download/flight-days/{day}.parquet"
+READY = "https://github.com/zaydi08/flyover/releases/download/flight-days-2/{day}.parquet"
 ARCHIVE = "https://github.com/adsblol/globe_history_{y}/releases/download/{tag}/{tag}.{part}"
 TYPES = "https://raw.githubusercontent.com/wiedehopf/tar1090-db/master/db/icao_aircraft_types2.js"
 WHOLE = "tar"  # days under 2 GB are one file, larger ones are split
 PARTS = ("tar.aa", "tar.ab", "tar.ac", "tar.ad", "tar.ae")
 MAX_DAYS = 3
-HEARD = ("P", "U")  # propeller planes and unknown types, the ones the search uses
+HEARD = ("P", "J", "H", "U")  # propeller planes, jets, helicopters and unknown types: all the search uses
 
 _sizes: dict = {}
 
@@ -57,7 +57,8 @@ def terrain_path() -> Path | None:
 
 
 def day_path(day: date) -> Path:
-    return home() / "tracks" / f"{day}.parquet"
+    """Named apart from the first format, which had no jets, so days saved by an older app are fetched again."""
+    return home() / "tracks" / f"{day}-all.parquet"
 
 
 def day_name(day: date) -> str:
@@ -184,6 +185,7 @@ def fetch(day: date, tick):
             else:
                 _cut_down(stream, day, part)
         part.replace(out)
+        (out.parent / f"{day}.parquet").unlink(missing_ok=True)  # the first format
     except OSError as e:
         if isinstance(e, InterruptedError):  # cancelled
             raise

@@ -63,3 +63,14 @@ def add_pass(
     t = np.arange(len(noise)) / rate
     amp = np.sqrt(2 * noise_density(noise, rate, p.f0) * 10 ** (snr_db / 10))
     return (noise + amp * p.sound(t, harmonics, phase)).astype(np.float32)
+
+
+def add_jet(noise: np.ndarray, rate: int, p: Pass, height: float, level_db: float, rng, mic: float = 1.5) -> np.ndarray:
+    """A pass without tones: a roar heard directly and again off the ground, level_db above the noise at its closest."""
+    n = len(noise)
+    t = np.arange(n) / rate
+    distance = np.hypot(p.d, p.v * (t - p.tca))
+    roar = rng.normal(size=n + rate).astype(np.float32) * float(np.std(noise)) * 10 ** (level_db / 20)
+    delay = 2 * mic * height / (p.c * distance) * rate  # samples
+    echo = np.interp(np.arange(n) + rate - 1 - delay, np.arange(n + rate), roar)
+    return (noise + (roar[rate - 1 : rate - 1 + n] + 0.8 * echo) * p.d / distance).astype(np.float32)

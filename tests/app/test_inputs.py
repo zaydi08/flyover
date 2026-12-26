@@ -27,9 +27,9 @@ def test_rough_time_near_a_city_takes_its_zone():
     assert (r["hours"], r["prior"]) == (4, "gaussian")
 
 
-def test_exact_time_is_one_minute_either_side():
+def test_exact_time_allows_for_a_clock_that_was_off():
     r = ask({**rough(), "mode": "exact"}, CHICAGO)
-    assert r["hours"] * 60 == pytest.approx(2)
+    assert r["hours"] * 60 == pytest.approx(5)
 
 
 def test_day_is_local_midnight_to_midnight_even_when_clocks_change():
@@ -167,7 +167,7 @@ def test_place_search():
 
 def test_biggest_saving_names_one_detail():
     r = ask(rough(), CHICAGO)
-    assert inputs.biggest_saving(r) == {"detail": "time", "factor": pytest.approx(120)}
+    assert inputs.biggest_saving(r) == {"detail": "time", "factor": pytest.approx(48)}
     r = ask(rough(), {"mode": "country"}, zone="UTC")
     assert inputs.biggest_saving(r)["detail"] == "place"
     exact = ask({**rough(), "mode": "exact"}, CHICAGO)

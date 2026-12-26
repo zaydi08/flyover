@@ -30,13 +30,14 @@ class Nodes:
     icao: np.ndarray
     type: np.ndarray
     epoch0: float
+    kind: np.ndarray | None = None  # P, J, H or U for each entry of icao
 
     def __len__(self):
         return len(self.t)
 
     def take(self, idx):
         f = ("t", "lat", "lon", "z", "vx", "vy", "vz", "known", "track")
-        return Nodes(*(getattr(self, k)[idx] for k in f), self.icao, self.type, self.epoch0)
+        return Nodes(*(getattr(self, k)[idx] for k in f), self.icao, self.type, self.epoch0, self.kind)
 
 
 @njit(cache=True)
@@ -83,10 +84,15 @@ def _resample(tr, t, lat, lon, z, gs, trk, step, max_gap):
     return out, who
 
 
-def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP) -> Nodes:
-    parts, icaos, types, base = [], [], [], 0
+def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP, between=None) -> Nodes:
+    """between: only read points within these times, in seconds since epoch0."""
+    parts, icaos, types, kinds, base = [], [], [], [], 0
     for path in paths:
-        tab = pq.read_table(path, filters=pc.field("cls").isin(list(classes)))
+        want = pc.field("cls").isin(list(classes))
+        if between:
+            a, b = (round((x + epoch0) * 100) for x in between)
+            want &= (pc.field("t") >= a) & (pc.field("t") <= b)
+        tab = pq.read_table(path, filters=want)
         icao = tab["icao"].combine_chunks()
         typ, cls = tab["type"].combine_chunks(), tab["cls"].combine_chunks()
         code = icao.indices.to_numpy()
@@ -102,7 +108,9 @@ def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP) -> Nodes:
             tr, t, col("lat", 1e-5), col("lon", 1e-5), col("z", 1.0),
             np.where(gs < 0, -1, gs * 0.1), np.where(trk < 0, -1, trk * 0.1), step, MAX_GAP,
         )  # fmt: skip
-        known = np.array(cls.take(first).to_pylist()) == "P"
+        kind = np.array(cls.take(first).to_pylist())
+        known = kind == "P"
+        kinds.append(kind)
         parts.append((out, who + base, known[who]))
         icaos.append(np.array(icao.take(first).to_pylist()))
         types.append(np.array(typ.take(first).to_pylist()))
@@ -115,7 +123,7 @@ def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP) -> Nodes:
         o[0][keep], np.radians(o[1][keep]), np.radians(o[2][keep]),
         *(o[i][keep].astype(np.float32) for i in range(3, 7)),
         np.concatenate([p[2] for p in parts])[keep], np.concatenate([p[1] for p in parts])[keep],
-        np.concatenate(icaos), np.concatenate(types), epoch0,
+        np.concatenate(icaos), np.concatenate(types), epoch0, np.concatenate(kinds),
     )  # fmt: skip
 
 
