@@ -29,6 +29,9 @@ SHUFFLES = 20
 # Set once the search has named real recordings it was never tuned on, and the counts are in docs/decisions-app.md.
 TESTED = False
 UNTESTED = "Something matches, but this search has not been tested on enough real recordings to name a place yet."
+# Set once the search has named real recordings it was never tuned on, and the counts are in docs/decisions-app.md.
+TESTED = False
+UNTESTED = "Something matches, but this search has not been tested on enough real recordings to name a place yet."
 # Chance that a find is a plane in the flight data, by how it was heard and how sure the detector was. The same
 # numbers as in experiments/eclipse_passes.py, which the search was tested with.
 CONFIDENCE = {"fall": {"likely": 0.9, "possible": 0.5}, "echo": {"likely": 0.4, "possible": 0.2}}
@@ -299,15 +302,9 @@ class Heard:
         return (1, -self.event.score) if self.echo else (0, self.event.cov[2, 2])
 
     def as_pass(self, offset):
-        from .audio.ripple import LN_TAU_SD, TIME_SD
-        from .everywhere import Pass, from_event
+        from .audio.measure import to_pass
 
-        sure = CONFIDENCE["echo" if self.echo else "fall"].get(self.confidence)
-        if self.echo:
-            out = Pass(self.tca, TIME_SD, float(np.log(self.event.tau)), LN_TAU_SD, self.kind, confidence=sure or 0.2)
-        else:
-            out = from_event(self.event, self.kind)
-            out.confidence = sure
+        out = to_pass(self.event, self.kind, self.confidence)
         out.tca -= offset
         return out
 

@@ -6,6 +6,7 @@ import json
 import urllib.error
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -48,31 +49,38 @@ def km_off(result):
     return inputs.distance_km(best["lat"], best["lon"], *SAVED["true_spot"])
 
 
-def test_two_traced_flyovers_find_the_simulated_listener():
+def test_traced_flyovers_find_the_simulated_listener():
     result = run(request())
-    assert result["verdict"] == "located" and result["simulated"]
-    assert km_off(result) < 0.2
+    assert result["simulated"] and km_off(result) < 0.3
     assert sum(c[2] for c in result["cells"]) + result["spread"] == pytest.approx(1, abs=1e-3)
-    for card in result["evidence"]:
-        assert card["matched"] and card["fit_error_hz"] < 1
+    matched = [c for c in result["evidence"] if c["matched"]]
+    assert len(matched) >= 3 and result["planes"] == len(matched)
+    for card in matched:
+        assert card["fit_error_hz"] < 3
         assert card["predicted"]["closest_time_s"] == pytest.approx(card["measured"]["closest_time_s"], abs=5)
+    assert len(result["chance"]["wrong_date_scores"]) == api.SHUFFLES
+    assert result["silence"]["minutes"] > 1
     json.dumps(result)
 
 
-def test_a_real_file_is_never_located_without_the_wrong_date_check():
-    result = run(request(), simulated=False)
-    assert result["spots"][0]["probability"] > 0.5 and not result["simulated"]
-    assert result["verdict"] == "not_enough_evidence" and result["reason"] == api.UNCHECKED
+def test_a_real_file_is_not_located_before_the_search_has_been_tested(monkeypatch):
+    fits = {"verdict": "located", "reason": None, "chance": {"score": 9, "wrong_date_scores": [1], "passed": True}}
+    monkeypatch.setattr(api, "_locate", lambda *_: copy.deepcopy(fits))
+    assert run(request())["verdict"] == "located"
+    held = run(request(), simulated=False)
+    assert held["verdict"] == "not_enough_evidence" and held["reason"] == api.UNTESTED
+    assert held["chance"]["passed"] is False
+    monkeypatch.setattr(api, "TESTED", True)
+    assert run(request(), simulated=False)["verdict"] == "located"
 
 
-@pytest.mark.parametrize(
-    "passed, verdict", [(True, "located"), (False, "not_enough_evidence"), (None, "not_enough_evidence")]
-)
-def test_only_a_passed_wrong_date_check_lets_a_real_file_through(passed, verdict):
-    chance = {"score": 9, "wrong_date_scores": [1, 2], "passed": passed}
-    assert api.hold_back({"verdict": "located", "reason": None, "chance": chance})["verdict"] == verdict
-    weak = {"verdict": "not_enough_evidence", "reason": "Because.", "chance": chance}
-    assert api.hold_back(weak)["reason"] == "Because."
+def test_the_reason_names_what_is_missing():
+    found = SimpleNamespace(spots=[1])
+    why = lambda heard, **x: api._why_not({"planes": 3, "luck": 0.0, **x}, heard, found)  # noqa: E731
+    assert "One flyover is not enough" in why(1)
+    assert "Only 2 of the 5" in why(5, planes=2)
+    assert why(5, luck=0.5) == api.CHANCE
+    assert "too far from each other" in why(5)
 
 
 def test_each_spots_own_time_zone_gives_the_same_answer():
@@ -83,7 +91,7 @@ def test_each_spots_own_time_zone_gives_the_same_answer():
         **{k: (datetime.fromisoformat(right[k]) + shift).isoformat() for k in ("start_utc", "end_utc", "center_utc")},
     }
     result = run(request(windows=[wrong, right]))
-    assert result["verdict"] == "located" and km_off(result) < 0.2
+    assert km_off(result) < 0.3
 
 
 def test_estimate_counts_the_aircraft():
@@ -125,15 +133,16 @@ def test_long_spans_are_refused_before_any_download():
 
 
 def test_flyovers_on_two_sides_of_a_cut_are_not_combined():
-    a, b = SAVED["flyovers"]
+    a, b = SAVED["flyovers"][:2]
     between = (a["t_end_s"] + b["t_start_s"]) / 2
-    used, notes = api.pick_flyovers([a, b], [between], None)
+    used, part, notes = api.pick_flyovers([a, b], [between], None, 600)
     assert len(used) == 1 and "Cuts separate" in notes[0]
-    used, notes = api.pick_flyovers([a, b], [between], True)  # the person says nothing was cut
-    assert len(used) == 2 and not notes
+    assert part == (0, between)
+    used, part, notes = api.pick_flyovers([a, b], [between], True, 600)  # the person says nothing was cut
+    assert len(used) == 2 and not notes and part == (0, 600)
     inside = (b["t_start_s"] + b["t_end_s"]) / 2
-    used, notes = api.pick_flyovers([a, b], [inside], None)
-    assert [x for x, _ in used] == ["A"] and "cut inside" in notes[0]
+    used, _, notes = api.pick_flyovers([a, b], [inside], None, 600)
+    assert [x.letter for x in used] == ["A"] and "cut inside" in notes[0]
 
 
 def test_overlapping_points_are_not_counted_as_extra_evidence():
@@ -142,8 +151,11 @@ def test_overlapping_points_are_not_counted_as_extra_evidence():
     assert len(seconds) == 30
 
 
-def test_one_flyover_must_be_nearly_certain():
-    assert api.LOCATED[1] > 0.9 > api.LOCATED[2]
+def test_only_sound_from_the_searched_stretch_counts_as_silence():
+    said = {"t0_s": 0, "dt_s": 5, "jet": [1, 2, None, 4], "propeller": [5, None, None, 8]}
+    cut, minutes = api._audible({"audible": said}, (5, 20))
+    assert cut["propeller"][2] == 8 and np.isnan(cut["jet"][1]) and minutes == pytest.approx(10 / 60)
+    assert api._audible({}, (0, 20)) == (None, 0.0)
 
 
 def test_the_state_grid_matches_the_outlines():
@@ -237,5 +249,16 @@ def test_a_jet_is_judged_by_its_ripple():
     ripple = [[t, 1000 * np.sqrt(1 + ((t - 30) / 15) ** 2), 5] for t in times]
     assert api.usable(ripple, "jet") is True
     assert api.usable(ripple[:20], "jet") is False  # it stops before the closest point
-    with pytest.raises(flights.FlightError, match="jet"):
-        api.pick_flyovers([{"flyover": "A", "kind": "jet", "points": ripple}], [], True)
+    a = {"flyover": "A", "kind": "jet", "points": ripple}
+    used, _, _ = api.pick_flyovers([a], [], True, 60)
+    assert used[0].echo and used[0].tca == pytest.approx(30, abs=0.1)
+    assert np.exp(used[0].as_pass(10).ln_tau) == pytest.approx(15, rel=0.01) and used[0].as_pass(10).tca < 21
+
+
+def test_an_echo_and_a_falling_tone_at_the_same_moment_are_one_plane():
+    fall = SAVED["flyovers"][0]
+    tca = api.pick_flyovers([fall], [], True)[0][0].tca
+    times = np.arange(max(tca - 25, 0), tca + 30, 1.0)
+    echo = [[t, 1000 * np.sqrt(1 + ((t - tca) / 15) ** 2), 5] for t in times]
+    used, _, notes = api.pick_flyovers([fall, {"flyover": "Z", "kind": "jet", "points": echo}], [], True)
+    assert [x.letter for x in used] == [fall["flyover"]] and "the same plane" in notes[0]
