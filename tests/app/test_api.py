@@ -85,8 +85,8 @@ def test_the_reason_names_what_is_missing():
     assert "Only 2 of the 5" in why(5, planes=2)
     assert why(5, luck=0.5) == api.CHANCE
     assert "too far from each other" in why(5)
-    found.checked = 9.0  # the sound was checked too, so two planes can do
-    assert "fewer than 2 planes" in why(1)
+    found.checked = 9.5  # every plane around was listened for, so fewer can do
+    assert why(1, planes=1) == api.CHANCE
     assert "too far from each other" in why(5, planes=2)
     found.checked = 5.5
     assert why(5, planes=2) == api.CHANCE
@@ -222,7 +222,7 @@ def test_a_download_can_be_cancelled_and_gives_up_politely():
 
 def test_a_ready_made_day_is_preferred_and_a_damaged_one_is_not_kept(monkeypatch, tmp_path):
     day = date(2026, 12, 23)
-    content = (DATA / "tracks/2026-12-23-all.parquet").read_bytes()
+    content = (DATA / "tracks/2026-12-23-10km.parquet").read_bytes()
     monkeypatch.setenv("FLYOVER_HOME", str(tmp_path))
     monkeypatch.setattr(flights, "_size", lambda url: len(content))
     monkeypatch.setattr(flights, "_open", lambda url, start=0: Body(content, 200))

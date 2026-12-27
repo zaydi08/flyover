@@ -33,7 +33,10 @@ LONG_H, LONG_SHUFFLES = 2, 8  # h of possible starts over which fewer copies are
 TESTED_KM = 50
 TESTED_S = 300
 WIDE_SCORE = 10.0
-WIDE = "The planes match, but in a search this wide that takes a stronger match than this one. To confirm it, give a start time known to 5 minutes and an area of 50 km or less."
+WIDE = (
+    "The planes match, but in a search this wide that takes a stronger match than this one. "
+    "To confirm it, give a start time known to 5 minutes and an area of 50 km or less."
+)
 # Chance that a find is a plane in the flight data, by how it was heard and how sure the detector was. The same
 # numbers as in experiments/eclipse_passes.py, which the search was tested with.
 CONFIDENCE = {"fall": {"likely": 0.9, "possible": 0.5}, "echo": {"likely": 0.4, "possible": 0.2}}
