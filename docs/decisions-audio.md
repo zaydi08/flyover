@@ -40,6 +40,10 @@ a skip in mains hum, and a sudden change of picture. Two at the same moment, or 
 - **Tuned on real street recordings.** The first version, tuned on simulated sound, gave 81 false cuts in 6 real hours.
   Most came from the mains hum check: a real grid's frequency drifts, which turns the wave smoothly. The check now
   needs a sudden turn at steady loudness. The background check now needs an 8 dB change instead of 6.5.
+- **A steady tone near a mains pitch isn't always mains.** In an unedited-looking video from Washington, DC, a tone at 240.38 Hz
+  skipped, and the reported cut made the app drop a real helicopter. Mains holds its pitch closer than that, so tones
+  more than 0.07 Hz off (per 50 or 60 Hz) no longer count. With that, 14 unedited hours still gave no false hum cut, and
+  the same 10 of 168 artificial cuts set off the hum check as before.
 - **Most cuts are missed.** Quiet joins within one place look like ordinary sound. The user's answer to "is this
   recording unedited?" matters more than this check.
 
