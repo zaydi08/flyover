@@ -7,11 +7,13 @@ off each window. Points are only returned where the tone is really there.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
+from numba import njit
 
-from .spectrogram import noise_floor, stft_power
+from .spectrogram import CORES, noise_floor, stft_power
 
 ASSUMED_SNR = 5.0  # tone-to-noise power the path score is tuned for
 SCORE_CAP = 8.0  # so one loud bang can't steer the path
@@ -49,28 +51,27 @@ def _score(snr: np.ndarray) -> np.ndarray:
     return np.minimum(snr * s / (1 + s) - np.log1p(s), SCORE_CAP)
 
 
+@njit(cache=True, nogil=True)
 def _best_path(score: np.ndarray, max_drop: int) -> tuple[np.ndarray, float]:
     """Best path that falls, or stays level give or take one bin."""
     nt, nf = score.shape
     max_drop = min(max_drop, nf - 1)
     back = np.empty((nt, nf), np.int32)
-    total = score[0].copy()
-    idx = np.arange(nf)
-    # Column 0 is a one-bin rise, column k a fall of k - 1 bins.
-    source = idx[:, None] + np.arange(-1, max_drop + 1)
-    bad = (source < 0) | (source >= nf)
-    source = np.clip(source, 0, nf - 1)
+    total, before = score[0].copy(), score[0].copy()
     for t in range(1, nt):
-        cand = total[source]
-        cand[bad] = -np.inf
-        best = cand.argmax(axis=1)
-        back[t] = source[idx, best]
-        total = cand[idx, best] + score[t]
-    path = np.empty(nt, int)
+        before[:] = total
+        for f in range(nf):
+            best = max(f - 1, 0)
+            for k in range(best + 1, min(f + max_drop, nf - 1) + 1):
+                if before[k] > before[best]:
+                    best = k
+            back[t, f] = best
+            total[f] = before[best] + score[t, f]
+    path = np.empty(nt, np.int64)
     path[-1] = total.argmax()
     for t in range(nt - 1, 0, -1):
         path[t - 1] = back[t, path[t]]
-    return path, float(total.max())
+    return path, total.max()
 
 
 def _analyse(x, rate, box: Box, window: float, lines: np.ndarray):
@@ -151,11 +152,10 @@ def trace_box(x: np.ndarray, rate: int, box: Box, lines: np.ndarray | None = Non
     # How good a path does pure noise give in a box this size?
     rng = np.random.default_rng(seed)
     span = Box(0.0, box.t1 - box.t0, box.f0, box.f1)
-    null = []
-    for _ in range(NULL_RUNS):
-        noise = rng.normal(size=int(span.t1 * rate)).astype(np.float32)
-        _, _, _, s = _analyse(noise, rate, span, window, lines)
-        null.append(_best_path(s, _max_drop(freqs, window))[1])
+    noises = [rng.normal(size=int(span.t1 * rate)).astype(np.float32) for _ in range(NULL_RUNS)]
+    with ThreadPoolExecutor(CORES) as pool:
+        scores = pool.map(lambda noise: _analyse(noise, rate, span, window, lines)[3], noises)
+        null = [_best_path(s, _max_drop(freqs, window))[1] for s in scores]
     z = float((total - np.mean(null)) / np.std(null))
 
     if z < MIN_Z:

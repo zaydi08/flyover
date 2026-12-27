@@ -18,7 +18,7 @@ import numpy as np
 from numba import njit, prange
 from scipy.ndimage import uniform_filter1d
 
-from .spectrogram import stft_power
+from .spectrogram import add, stft_power
 
 STEP_S = 0.5
 LOG_STEP = 0.015
@@ -95,9 +95,9 @@ def _scan(z, shift, weight):
                 if w == 0:
                     continue
                 k, row = shift[s, j], c + j - half
-                for f in range(max(0, -k), min(nf, nf - k)):
-                    total[f] += w * z[row, f + k]
-                    norm[f] += w * w
+                a, b = max(0, -k), min(nf, nf - k)
+                add(total[a:b], z[row, a + k : b + k], w)
+                norm[a:b] += w * w
             power, n = 0.0, 0
             for f in range(nf):
                 if norm[f] > 3:

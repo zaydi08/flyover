@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
+from numba import njit
 from scipy.fft import rfft
 
 WINDOW_S = 2.0
@@ -21,6 +22,13 @@ FMAX = 1000.0
 NOISE_BAND_HZ = 16.0
 NOISE_TIME_S = 4.0
 CORES = os.cpu_count() or 1
+
+
+@njit(cache=True, fastmath=True)
+def add(total, row, weight):
+    """total += weight * row. On its own, with matching slices, the compiler turns this into vector instructions."""
+    for f in range(len(total)):
+        total[f] += weight * row[f]
 
 
 @dataclass

@@ -324,3 +324,7 @@ offset fitted per site. The settings were chosen while looking at these, so expe
 - Against the tracks, one sigma: 12% in speed, 21% in distance / speed and 4.3 s in the closest time.
 - **On seven new sites** it added a second named place out of seven in three hours of sound, and none in single hours:
   `results/real/README.md`.
+
+The finder that adds up all of a plane's tones came later and was sped up the same way, along with tracing. The whole hour
+went from 60 s back to 32 s, with the same 19 finds, cuts and traced points to the last digit. The app now also compiles
+the listening parts ahead, in the background.

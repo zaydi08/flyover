@@ -9,6 +9,7 @@ A plane with one clear tone is measured more exactly from that tone (detect.py, 
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -16,8 +17,8 @@ from numba import njit, prange
 from scipy.ndimage import uniform_filter1d
 from scipy.optimize import minimize
 
-from ..physics import straight_flyby
-from .spectrogram import stft_power
+from ..physics import C_STANDARD, straight_flyby
+from .spectrogram import CORES, add, stft_power
 from .trace import Curve
 
 STEP_S = 0.5
@@ -113,21 +114,31 @@ def _scan(z, shift, weight):
     ns, m = shift.shape
     half = m // 2
     out = np.zeros((nt, ns), np.float32)
+    # Away from the ends of the recording a shape is weighed the same at every moment, so that is worked out once.
+    used, whole = np.zeros((ns, 2), np.int64), np.zeros((ns, nf), np.float32)
+    for s in range(ns):
+        on = np.flatnonzero(weight[s])
+        used[s] = on[0], on[-1]
+        for j in on:
+            g, k = weight[s, j], shift[s, j]
+            whole[s, max(0, -k) : min(nf, nf - k)] += g * g
     for i in prange((nt + 1) // 2):
         c = 2 * i
         for s in range(ns):
-            total, norm, full = np.zeros(nf, np.float32), np.zeros(nf, np.float32), 0.0
-            for j in range(m):
+            total, norm, full = np.zeros(nf, np.float32), whole[s], 0.0
+            inside = c + used[s, 0] - half >= 0 and c + used[s, 1] - half < nt
+            if not inside:
+                norm = np.zeros(nf, np.float32)
+            for j in range(used[s, 0], used[s, 1] + 1):
                 g = weight[s, j]
-                if g == 0:
-                    continue
                 full += g * g
                 row, k = c + j - half, shift[s, j]
                 if row < 0 or row >= nt:
                     continue
-                for f in range(max(0, -k), min(nf, nf - k)):
-                    total[f] += g * z[row, f + k]
-                    norm[f] += g * g
+                a, b = max(0, -k), min(nf, nf - k)
+                add(total[a:b], z[row, a + k : b + k], g)
+                if not inside:
+                    norm[a:b] += g * g
             last, here, score = 0.0, 0.0, 0.0
             for f in range(nf + 1):  # peaks only, so that one broad tone counts once
                 ahead = total[f] / np.sqrt(norm[f]) if f < nf and norm[f] > COVER * full else 0.0
@@ -194,12 +205,44 @@ def _rise(z, time, v, tau) -> float:
     return best / max(float(fall), 1e-6)
 
 
+@njit(cache=True, nogil=True)
+def _agreement(z, time, v, tau):
+    """The sum over the peaks of _along's score, compiled because the refinement asks for it over ten thousand times."""
+    nt, nf = z.shape
+    side = min(REACH_TAU * tau, REACH_S)
+    a, b = max(int((time - side) / STEP_S), 0), min(int((time + side) / STEP_S) + 1, nt)
+    total, norm, whole = np.zeros(nf), np.zeros(nf), 0.0
+    for i in range(int(np.ceil(2 * side / STEP_S))):
+        whole += 1 / (1 + ((i * STEP_S - side) / tau) ** 2)
+    c, d = C_STANDARD, v * tau
+    for r in range(a, b):
+        t = (r + 0.5) * STEP_S - time
+        # straight_flyby() for one moment
+        s = t + d / c
+        x = (c * c * s - np.sqrt(c**4 * s * s - (c * c - v * v) * (c * c * s * s - d * d))) / (c * c - v * v)
+        shift = -np.log(1 + v * v * x / (np.sqrt(d * d + (v * x) ** 2) * c)) / LOG_STEP
+        w2 = 1 / (1 + (t / tau) ** 2)
+        g = np.sqrt(w2)
+        low = int(np.floor(shift))
+        part = shift - low
+        p, q = g * (1 - part), g * part
+        for f in range(max(0, -low), min(nf, nf - 1 - low)):
+            total[f] += p * z[r, f + low] + q * z[r, f + low + 1]
+            norm[f] += w2
+    out, last, here = 0.0, 0.0, 0.0
+    for f in range(nf):
+        ahead = total[f] / np.sqrt(max(norm[f], 1e-6)) if norm[f] >= COVER * whole else 0.0
+        if f > 1 and here > last and here >= ahead and here * here > FLOOR:
+            out += here * here - FLOOR
+        last, here = here, ahead
+    return out
+
+
 def _refine(z, time, v, tau):
     def loss(p):
         if not (35 < p[1] < 200 and MIN_TAU < p[2] < MAX_TAU):
             return 0.0
-        score = _along(z, *p)[0]
-        return -float((score[_peaks(score)] ** 2 - FLOOR).sum())
+        return -_agreement(z, *p)
 
     start = [time, v, tau]
     simplex = [start, [time + 0.2 * tau, v, tau], [time, v * 1.2, tau], [time, v, tau * 1.25]]
@@ -222,7 +265,7 @@ def find_together(x: np.ndarray, rate: int, min_score: float = POSSIBLE, z: np.n
         return []
     z = tone_map(x, rate) if z is None else z
     shift, weight, kind = _shapes()
-    scores, found = _scan(z, shift, weight), []
+    scores, starts = _scan(z, shift, weight), []
     for _ in range(MAX_FINDS):
         i, s = np.unravel_index(scores.argmax(), scores.shape)
         if scores[i, s] < SCAN_MIN:
@@ -230,10 +273,17 @@ def find_together(x: np.ndarray, rate: int, min_score: float = POSSIBLE, z: np.n
         v, tau = kind[s]
         gap = int(max(tau, 6) / STEP_S)
         scores[max(0, i - gap) : i + gap + 1] = 0
-        time, v, tau = _refine(z, (i + 0.5) * STEP_S, v, tau)
+        starts.append(((i + 0.5) * STEP_S, v, tau))
+
+    def look(start):
+        time, v, tau = _refine(z, *start)
         score, pitches = _bend(z, time, v, tau)
         if score >= min_score and v >= MIN_SPEED and _rise(z, time, v, tau) <= MAX_RISE:
-            found.append(Together(float(time), float(v), float(tau), score, pitches))
+            return Together(float(time), float(v), float(tau), score, pitches)
+        return None
+
+    with ThreadPoolExecutor(CORES) as pool:
+        found = [p for p in pool.map(look, starts) if p]
     kept: list[Together] = []
     for p in sorted(found, key=lambda p: -p.score):
         if all(abs(p.time_s - k.time_s) > max(min(k.tau, 25), 10) for k in kept):

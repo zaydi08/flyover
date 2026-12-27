@@ -17,7 +17,7 @@ from numba import njit, prange
 from ..physics import straight_flyby
 from .extract import AudioError
 from .measure import curve_to_event
-from .spectrogram import noise_floor, stft_power
+from .spectrogram import add, noise_floor, stft_power
 from .trace import Box, Curve, trace_box
 
 STEP_S = 0.5
@@ -112,8 +112,7 @@ def _scan(snr, shift, gain, cost, need):
                 k = shift[s, j]
                 a, b = max(0, -k), min(nf, nf - k)
                 spent += cost[s, j]
-                for f in range(a, b):
-                    total[f] += g * snr[row, f + k]
+                add(total[a:b], snr[row, a + k : b + k], g)
             for f in range(nf):
                 if total[f] - spent > best[c, f]:
                     best[c, f] = total[f] - spent
