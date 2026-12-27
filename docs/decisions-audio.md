@@ -332,3 +332,10 @@ offset fitted per site. The settings were chosen while looking at these, so expe
 The finder that adds up all of a plane's tones came later and was sped up the same way, along with tracing. The whole hour
 went from 60 s back to 32 s, with the same 19 finds, cuts and traced points to the last digit. The app now also compiles
 the listening parts ahead, in the background.
+
+## Tracing for version 3.2
+
+`audio/line.py` starts from a find's straight-pass curve and looks up to 1.5% to either side for where the tones really were.
+A turning plane leaves the straight curve by more, so the leftover of the best straight pass widens the errors that the search
+is given. A find whose trace lands on another, clearer plane is dropped: in the colsto recording one "third plane" was an
+overtone of the first.

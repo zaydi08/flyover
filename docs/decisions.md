@@ -54,22 +54,20 @@
   20 heard passes are no harder than 3, and silence can be counted at the same time.
 - **Three numbers per pass, not the whole curve, for the first look.** Time, distance over speed, and speed when the sound gives it.
   Jets heard only by the ripple of their roar give the first two. Real errors against flight tracks are much larger
-  than a curve fit claims. The exact curve comes second, on the best places only (next section).
+  than a curve fit claims. The exact curve comes second (next section).
 - **Silence is soft (Zayd's idea, and step 7 of the plan).** A plane that should have been heard but wasn't costs
-  ln(1 - chance of hearing it). How well the recording hears is unknown, so the score is averaged over four gains, and
+  ln(1 - chance of hearing it) in the first look. How well the recording hears is unknown, so the score is averaged over four gains, and
   planes low in the sky aren't counted. Silence can make a place unlikely but never rule it out alone.
 - **An unmatched pass is normal.** Its price comes from how many passes the recording has and from the detector's
   confidence in it, not from a fixed rate. On the tuning recordings about two thirds of ripple finds match no plane.
 - **Luck is measured with shuffled times.** The same passes are moved to random times in the recording and searched
   again with the same flights, window and area, 20 times. A Gumbel law fitted to those scores says how often luck
   would do as well. This needs no other day's flights. Checked against true wrong dates on real recordings.
-- **A place is named** when luck is under 1%, at least 3 different planes match (or 2 after a good check against the
-  sound, next section), and 80% of the probability lies within 10 km. The radius is always shown. Airliners on one approach path sound alike along it, so a few km is sometimes the
+- **A place is named** when luck is under 1%, enough planes match with a high enough score (next section), and 80% of the probability lies within 10 km. The radius is always shown. Airliners on one approach path sound alike along it, so a few km is sometimes the
   honest answer.
 - **Exact start times are searched ± 2.5 minutes.** Recorder clocks at the public test sites were up to 2 minutes off.
-- **The app names a place only where the held-out test supports it:** an area of about 50 km and a start time known to
-  ± 5 minutes. Wider areas and looser times show possible places, not confirmed. On the whole US the one place named in
-  the test was wrong. At ± 30 minutes and ± 2 hours nothing was named, so those windows are untested in practice.
+- **Wide searches need more.** On the whole US the one place version 3 named in its test was wrong, so for a while the app
+  only called such places possible. Version 3.2 names them if the score is high enough (next section).
 - **Known failure.** With several airliners following one path, all matches can fit again a minute or two earlier or
   later at another place. Shuffled times can't catch that. Tuning recording 21764717 does this at ± 5 minutes over the
   whole US. Next idea: refuse when another clock shift at another place keeps a fair share of the probability.
@@ -86,29 +84,45 @@
 - **Compiled ahead.** The first search on a machine spends about 20 s compiling. The app now does that in the background
   when it starts (`warm.py`), once per build.
 
-## Second look at the sound (`exact.py`)
+## Version 3.2: traced tones and listening for every plane
 
-The search sums up each heard plane in three numbers. Real planes turn, climb and slow down, and that bends the pitch
-curve too. So the best places are now checked against the sound itself: the curve each matched plane's recorded path
-would make there is drawn on the map of tones, and the sound under it is added up. This is the key step of the colsto
-video, whose transcript Zayd supplied. The code and the scoring are our own.
+Version 3.1 checked its 25 best places against the sound along the matched planes' exact curves. Zayd supplied the
+hour of sound from the colsto video, and 3.1 could not find it: one of its two clear planes passed 6.1 km away and
+5.5 km up, beyond the limits, and with only a date the true place was never among those 25. Version 3.2 replaces that
+check. The idea of comparing exact curves with the sound is still the video's; the code and the scoring are our own.
+**That recording was used to build 3.2, so finding it is no test.**
 
-- **What counts** is the share of the sound that the best straight pass at that moment collects. At nine solved tuning
-  sites its median was 0.87 at the true place and 0.50 at wrong ones. The gain or loss of belief for each share was set
-  by hand from those sites. It is not a fitted probability.
-- **Places move.** A place may shift 1.5 km and the start 6 s, one clock error for all planes, to where the curves fit
-  best. On the tuning recordings that cut the typical error from 0.30 to 0.14 km.
-- **Up to 25 places are checked**, in about 1 to 2 s. Planes heard only by the ripple of their roar aren't scored.
-- **Two planes can be enough** if the score after the check is at least 6, three need 5, and luck still has to be under
-  1%. Luck comes from the search before the check, because shuffled copies have no sound to check. In 15-minute clips
-  cut from the tuning recordings (50 km, start within 30 s) 5 of 44 were named, all right; before, 4 named and 3 within
-  1.5 km. With a wrong day 0 of 82 were named. In 5-minute clips 1 of 74 was named, correctly. One plane is never enough.
-- **Wide searches look closely at more places.** The coarse grid ranks the right place lower the wider the area. On a
-  recording from California it was cut at 1,500 places, found at 20,000 over the state and only at 200,000 over the
-  whole US. The number now grows with the area. On 4 Linux cores that adds about 10 s to a whole-US search.
-- **Tested once on seven new sites**, with everything frozen first: see "Seven new places" in `results/real/README.md`.
-- **Next ideas:** check the shuffled copies in some way too, so that right places with luck of 2 to 6% can be told from
-  chance.
+- **Propeller planes count out to 10 km**, in distance and in height. On the building recordings one was traced
+  from 8.7 km away. Flight-day files made since then keep them up to 10 km; jets still stop at 5.5 km.
+- **Tones are traced point by point** (`audio/line.py`), every 2 s, all overtones added up. Finds that turn out to be
+  one plane become one, and a find that can't be traced loses confidence.
+- **Up to 200,000 candidates are compared with exact curves** (`curves.py`), not 25. Each is moved, with one clock error, to
+  where the curves of its planes' recorded paths fit the traces best, about 0.1 ms each. A line that can't be made to fit is left out.
+- **What a good fit is worth** was measured. At true places propeller lines fit to 0.3% in pitch and jets to 0.6%. At
+  wrong places one line fits nearly as often, because the place can move to suit it, but a second one fits to 0.4% in
+  only 0.4% of cases. So the second line says much more than the first.
+- **Listening for every recorded plane** (`listen.py`) replaces the cost of silence at the 600 best places. The sound along the
+  curve each plane would have made is compared with the same kind of curve at 200 other moments. At nine building sites with a
+  known clock, this favoured the true place by e^9 on average, and at eight of nine by more than e^4. At wrong
+  times and days its average factor was under 1, as it should be, and 99 of 100 stayed under e^2.
+- **Luck is measured with the sound too.** The recording is cut between its planes and the pieces are put in another
+  order, so each copy goes through every step. Before, copies had no sound to check.
+- **Naming a place** needs luck under 1%, 80% of the probability within 10 km, and a score of 7 with three planes matched,
+  9 with two and 10 with one. A search wider than 50 km or ± 5 minutes needs 10. On the building recordings no wrong day
+  scored over 5.
+- **A long time span keeps more candidates per tile**, up to 150, because more chance matches come before the right one.
+  Neighbouring cells that say the same count once.
+
+Building recordings, 14 sites, start known to ± 2.5 minutes. The numbers above come from these, so expect less elsewhere:
+
+| Sound | Place hint | Named, all right | Wrong | Named with a wrong day |
+|---|---|---|---|---|
+| 1 hour | 50 km | 9 of 14 | 0 | 0 of 26 |
+| 15 minutes | 50 km | 10 of 50 | 0 | 0 of 94 |
+| 1 hour | contiguous US | 8 of 14 | 0 | 0 of 12 |
+
+These ran just before the scores needed for one, two and three planes were raised from 9, 7 and 6 (for the first row: from
+three planes at least).
 
 ## M0 rules, fixed before the test run
 
