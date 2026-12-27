@@ -18,7 +18,7 @@ from .spectrogram import stft_power
 STEP_S = 5.0
 BANDS = {"jet": (120.0, 3500.0), "propeller": (40.0, 800.0)}
 # Slant distance, m, at which half the tracked passes were found, at the test sites where planes could
-# be heard. The share found at distance d is about 1 / (1 + (d / reach) ** 2). See docs/decisions-audio.md.
+# be heard. The share found at distance d is about 1 / (1 + (d / reach) ** 2).
 REACH = {"jet": 2750.0, "propeller": 1650.0}
 # The background is the quiet part of the minutes around, so a passing plane doesn't hide itself.
 AROUND_S = 185.0

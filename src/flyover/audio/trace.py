@@ -22,7 +22,7 @@ NULL_RUNS = 16  # noise-only trials that set the chance level
 MIN_Z = 5.0
 MIN_POINTS = 8
 MIN_DROP = 0.01  # a fall smaller than 1% carries no usable Doppler
-SIGMA_SCALE = 0.62  # set on simulated tuning seeds, see docs/decisions-audio.md
+SIGMA_SCALE = 0.62  # set on simulated tuning seeds
 
 
 @dataclass(frozen=True)

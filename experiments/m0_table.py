@@ -1,4 +1,4 @@
-"""Turn raw M0 trials into docs/m0.md and src/flyover/m0_verdicts.json.
+"""Turn raw M0 trials into a table and src/flyover/m0_verdicts.json.
 
 python experiments/m0_table.py results/m0/typical*.jsonl
 """
@@ -24,7 +24,7 @@ def wilson(k, n, z=1.96):
 
 
 def verdict(first, area):
-    """Thresholds fixed in docs/decisions.md before the run."""
+    """Thresholds fixed before the run."""
     if first >= 0.8 and area <= 10:
         return "works"
     return "shaky" if first >= 0.4 else "fails"

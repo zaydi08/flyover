@@ -40,7 +40,7 @@ MIN_SPEED = 50.0  # m/s. Slower finds were mostly road traffic: dropping them lo
 MAX_RISE = 0.25
 MIN_TAU, MAX_TAU = 2.0, 70.0
 # On 14 h of tuning recordings 39 of 80 finds from 8 up matched a tracked aircraft (10 by luck), 30 of 45 from 12 up
-# (7 by luck). On streets all 22 finds came during labelled aircraft. See docs/decisions-audio.md.
+# (7 by luck). On streets all 22 finds came during labelled aircraft.
 LIKELY, POSSIBLE = 12.0, 8.0
 
 
