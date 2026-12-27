@@ -2,7 +2,7 @@
 
     FLYOVER_HOME=DIR python packaging/make_sample.py
 
-DIR must hold dem_conus.npz and tracks/2026-12-23-all.parquet. For each sample a random listener is put near real
+DIR must hold dem_conus.npz and tracks/2026-12-23-10km.parquet. For each sample a random listener is put near real
 propeller flights of that day (a day used for tuning, never for testing). The sound those planes would make
 there is synthesized with wind, hum and voices over it, saved as a sound file, and then handled exactly like a
 file a person opens: the app's own tracing measures the boxes and its own search finds the spot.
@@ -196,7 +196,7 @@ def keep_for_tests(request, flyovers, spot):
     start, end = api._span(request)
     slack = timedelta(minutes=5)
     table = flights.cut_out([DAY], start - slack, end + slack, api._box(request["area"]), heard_only=False)
-    pq.write_table(table, HERE / f"tests/data/tracks/{DAY}-all.parquet", compression="zstd", compression_level=19)
+    pq.write_table(table, HERE / f"tests/data/tracks/{DAY}-10km.parquet", compression="zstd", compression_level=19)
     grid = Terrain.load(flights.terrain_path())
     south, west = (math.floor(x - 1) for x in spot)
     i, j, size = (south - int(grid.lat0)) * grid.n, (west - int(grid.lon0)) * grid.n, 4 * grid.n

@@ -50,6 +50,7 @@
   18 no answer; with flights from a day earlier or later, 0 of 31 named. Over the whole US: 0 right, 1 wrong
   (3,694 km off, although it passed the chance check), 18 no answer. With the 50 km area and a start known to ± 5
   minutes: the same 1 right, 0 wrong, 18 no answer. At ± 30 minutes and ± 2 hours: 19 no answer each.
+- **Since 3.2 a wider search can say "located" too**, with a score of 10 or more (`api.WIDE_SCORE`). The rule before that:
 - **So a real file is "located" only with hints like those**: a circle of 50 km or less and a start known to ± 5
   minutes (`api.tested`). A match from a wider search reads "Possible, not confirmed", without percentages.
   The first screen says that most recordings get no answer.

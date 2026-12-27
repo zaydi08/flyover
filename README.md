@@ -105,9 +105,11 @@ or link several recordings to one person.
    how far away it was and how fast it flew.
 3. For every place and start time, all heard planes are compared with those marks together. A heard plane may be missing
    from the flight data. A plane that should have been heard but wasn't counts against the place.
-4. The best places are checked against the sound itself: the pitch curve that each plane's recorded path would make
-   there is drawn, and the sound along it is added up.
-5. The same sounds are moved to random times and searched again, 20 times. If luck does nearly as well as the real
+4. Each heard tone is traced point by point. Every good candidate, up to 200,000 of them, is moved to where the exact
+   curves of its planes' recorded paths fit those traces best.
+5. At the 600 best places Flyover listens for every other recorded plane too, along the curve it would have made there.
+   Planes too faint to be noticed on their own add up: at the right place many of them are a bit louder than chance.
+6. The recording is cut up between its planes, put in another order and searched again, 20 times (8 for a long time span). If luck does nearly as well as the real
    recording, the answer is "not enough evidence".
 
 ## For developers
@@ -125,7 +127,8 @@ Flight data lives outside the repository; see `make data`.
 | `src/flyover/physics.py` | What a listener hears, and the flyover fit |
 | `src/flyover/ingest.py`, `tracks.py` | adsb.lol daily archive to Parquet, and tracks on a 5 s step |
 | `src/flyover/everywhere.py` | The search: what every place would have heard, and the check against luck |
-| `src/flyover/exact.py` | The check of the best places against the sound |
+| `src/flyover/curves.py` | Fitting each plane's exact curve to the traced tones |
+| `src/flyover/listen.py`, `along.py` | Listening for every recorded plane around the best places |
 | `src/flyover/audio/` | Reading sound, finding and measuring flyovers, finding cuts |
 | `src/flyover/api.py`, `app/` | The desktop app and what it calls |
 | `src/flyover/search.py`, `score.py`, `locate.py`, `patches.py` | The first search, for propeller planes only |

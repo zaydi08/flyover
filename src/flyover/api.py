@@ -26,14 +26,16 @@ MAX_FLYOVERS = 40  # bounds the run time; the tested search used every find it w
 SAME_PASS = 15.0  # s, a ground echo this close to a falling tone is the same plane
 CLOCK = 150.0  # s, how far off a recorder's own clock can be: real ones were up to 2 minutes wrong
 SHUFFLES = 20
-# A real recording is only called located in searches like the ones that were tested: this near, and a
-# start known to 5 minutes.
-# On 19 recordings kept aside, those named 1 place, correctly. Whole-US searches named 1, 3,694 km off.
+LONG_H, LONG_SHUFFLES = 2, 8  # h of possible starts over which fewer copies are searched, to save time
+# A search this near, with a start known to 5 minutes, needs no more than everywhere.verdict() asks. A wider one gives
+# chance more places and times to match, so it is only called located with a score over WIDE_SCORE. On the building
+# recordings no wrong day scored over 5 with a start known to 2.5 minutes. With only a date one reached 9.7.
 TESTED_KM = 50
 TESTED_S = 300
+WIDE_SCORE = 10.0
 WIDE = (
-    "The planes match, but this search is wider than the ones that proved reliable, and a wide search has been wrong "
-    "before. To confirm it, give a start time known to 5 minutes and an area of 50 km or less."
+    "The planes match, but in a search this wide that takes a stronger match than this one. "
+    "To confirm it, give a start time known to 5 minutes and an area of 50 km or less."
 )
 # Chance that a find is a plane in the flight data, by how it was heard and how sure the detector was. The same
 # numbers as in experiments/eclipse_passes.py, which the search was tested with.
@@ -373,13 +375,14 @@ def locate(request, flyovers, progress, simulated=False) -> dict:
     """Run the whole search. ``progress(share, stage)`` may raise InterruptedError to cancel."""
     result = _locate(request, flyovers, progress)
     result["simulated"] = simulated
-    if result["verdict"] == "located" and not (simulated or tested(request)):
+    strong = result["verdict"] == "located" and result["chance"]["score"] >= WIDE_SCORE
+    if result["verdict"] == "located" and not (simulated or strong or tested(request)):
         result |= {"verdict": "possible", "reason": WIDE}
     return result
 
 
 def tested(request) -> bool:
-    """Whether real recordings with hints this narrow were tested (docs/decisions-app.md)."""
+    """Whether the hints are narrow enough to trust an ordinary match (docs/decisions-app.md)."""
     area = request["area"]
     near = area["kind"] == "circle" and area["radius_km"] <= TESTED_KM
     starts = [_start(w) for w in request["windows"]]
@@ -490,7 +493,8 @@ def _audible(request, part):
 
 def search(request, heard, part, path, progress=None) -> dict:
     """The search itself, on flights already cut out to ``path``."""
-    from . import exact
+    from .audio.line import trace
+    from .audio.together import STEP_S
     from .everywhere import Found, Sky, verdict
     from .places import TimeHint
     from .terrain import Terrain
@@ -506,26 +510,29 @@ def search(request, heard, part, path, progress=None) -> dict:
     sky = Sky(nodes, terrain)
     # Times below count from the start of the stretch, which is the whole recording unless it was cut.
     spans = [(a - epoch0 + part[0], b - epoch0 + part[0]) for a, b in stamps]
-    passes = [x.as_pass(part[0]) for x in heard]
+    passes, same = [x.as_pass(part[0]) for x in heard], []
+    if (tones := request.get("tones")) is not None:
+        tones = tones[round(part[0] / STEP_S) : round(part[1] / STEP_S)]
+        passes, kept = trace(passes, tones)
+        same = [x.letter for i, x in enumerate(heard) if i not in kept]
+        heard = [heard[i] for i in kept]
     audible, minutes = _audible(request, part)
 
     zones, used = zone_grid(windows) if len(windows) > 1 else (None, [0])
     areas = {i: Where(request["area"], None if zones is None else zones == i) for i in used}
     used = [i for i in used if len(used) == 1 or areas[i].any()]  # a zone may lie wholly outside the area
+    hours = max(b - a for a, b in spans) / 3600
+    shuffles = SHUFFLES if hours <= LONG_H else LONG_SHUFFLES  # each copy costs about as much as the search
     answers = []
     for k, i in enumerate(used):
         a, b = spans[i]
         answers.append(
             sky.find(
                 passes, part[1] - part[0], TimeHint((a + b) / 2, (b - a) / 2, flat=request["prior"] == "flat"),
-                areas[i], SHUFFLES, audible=audible,
+                areas[i], shuffles, audible=audible, tones=tones,
                 progress=progress and (lambda x, k=k: progress((k + x) / len(used))),
             )
         )  # fmt: skip
-    if (tones := request.get("tones")) is not None:
-        tones = tones[round(part[0] / exact.STEP_S) : round(part[1] / exact.STEP_S)]
-        for a, i in zip(answers, used, strict=True):
-            exact.check(a, passes, nodes, terrain, tones, (spans[i][1] - spans[i][0]) / 2)
     # Scores are ln(1 + belief against "nothing explains this"), and that 1 is shared by every zone.
     scores = np.array([[a.score, *a.shuffled] for a in answers])
     total = np.log1p(np.expm1(np.minimum(scores, 600)).sum(0))
@@ -553,6 +560,9 @@ def search(request, heard, part, path, progress=None) -> dict:
         "silence": {"minutes": minutes} if minutes else None,
         "verdict": "located" if judged["passed"] else "not_enough_evidence", "reason": None,
     }  # fmt: skip
+    if same:
+        name = f"Flyover {same[0]} was" if len(same) == 1 else f"Flyovers {_and(same)} were"
+        out["edge_warnings"].append(f"{name} left out: another flyover is the same plane.")
     if not judged["passed"]:
         out["reason"] = _why_not(judged, len(heard), found)
     if found.spots:

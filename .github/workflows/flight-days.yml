@@ -1,5 +1,5 @@
 # Turns one adsb.lol day (3 to 4 GB) into the small file the app searches (about 50 to 200 MB)
-# and attaches it to the "flight-days-2" release. Runs daily, or by hand for any date.
+# and attaches it to the "flight-days-3" release. Runs daily, or by hand for any date.
 name: flight days
 on:
   schedule:
@@ -34,6 +34,6 @@ jobs:
       - run: python experiments/fetch.py --data data --days "$DAY"
       - name: Publish
         run: |
-          gh release view flight-days-2 > /dev/null 2>&1 || gh release create flight-days-2 --latest=false \
-            --title "Flight days, jets included" --notes-file docs/flight-days.md
-          gh release upload flight-days-2 --clobber "data/tracks/$DAY.parquet" data/aux/dem_conus.npz data/aux/types.json
+          gh release view flight-days-3 > /dev/null 2>&1 || gh release create flight-days-3 --latest=false \
+            --title "Flight days, propeller planes up to 10 km" --notes-file docs/flight-days.md
+          gh release upload flight-days-3 --clobber "data/tracks/$DAY.parquet" data/aux/dem_conus.npz data/aux/types.json

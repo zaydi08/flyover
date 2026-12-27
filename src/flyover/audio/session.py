@@ -196,7 +196,7 @@ class AudioSession:
         return _together.tone_map(r.samples, r.rate) if _together.can_look(r.samples, r.rate) else None
 
     def tones(self) -> np.ndarray | None:
-        """How much every pitch stands out, each half second, for checking places against the sound (exact.py)."""
+        """How much every pitch stands out, each half second: what line.py traces tones in and listen.py listens to."""
         return None if self._tone_map is None else _together.pack(self._tone_map)
 
     def _together_in(self, box: Box) -> Curve | None:
