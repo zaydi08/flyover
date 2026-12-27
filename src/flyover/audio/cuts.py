@@ -26,6 +26,7 @@ MIN_STEP_DB = 8.0
 HUM_SIDE = 80  # tenths of a second
 HUM_NEAR = 15  # tenths of a second
 MIN_SKIP_RAD = 0.6
+WANDER, MAINS = 0.1, 0.07  # Hz from 50 or 60: how far to look, and the most that is still mains and not some machine
 MIN_SKIP_GAIN = 25.0
 MERGE_S = 1.0
 
@@ -106,7 +107,8 @@ def _hum_skips(x: np.ndarray, rate: int, f: int, k: int) -> tuple[float, np.ndar
     split = np.zeros_like(whole)  # best wave with a skip
     turn, sudden = np.zeros_like(whole), np.zeros_like(whole)
     weaker, louder = np.zeros_like(whole), np.zeros_like(whole)
-    for df in np.arange(-0.1 * k, 0.1 * k + 0.005, 0.01):  # the grid wanders a little
+    off = np.zeros_like(whole)
+    for df in np.arange(-WANDER * k, WANDER * k + 0.005, 0.01):
         run = np.concatenate([[0], np.cumsum(z * np.exp(-0.2j * np.pi * df * np.arange(n)))])
         before = run[side : n - side + 1] - run[: n - 2 * side + 1]
         after = run[2 * side :] - run[side : n - side + 1]
@@ -114,6 +116,7 @@ def _hum_skips(x: np.ndarray, rate: int, f: int, k: int) -> tuple[float, np.ndar
         both = (np.abs(before) + np.abs(after)) ** 2
         better = both > split
         split = np.where(better, both, split)
+        off = np.where(better, abs(df), off)
         turn = np.where(better, np.angle(after * np.conj(before)), turn)
         weaker = np.where(better, np.minimum(np.abs(before), np.abs(after)), weaker)
         louder = np.where(better, np.maximum(np.abs(before), np.abs(after)), louder)
@@ -131,6 +134,7 @@ def _hum_skips(x: np.ndarray, rate: int, f: int, k: int) -> tuple[float, np.ndar
     clear &= np.abs(np.angle(np.exp(1j * sudden))) > MIN_SKIP_RAD
     clear &= np.abs(np.angle(np.exp(1j * (turn - sudden)))) < 0.8
     clear &= louder < 1.5 * weaker
+    clear &= off <= MAINS * k
     return float(np.median(split / (2 * side) / noise)), np.where(clear, gain, 0)
 
 

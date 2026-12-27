@@ -269,6 +269,15 @@ def test_hum_phase_jump_reveals_a_matched_background_cut():
     assert c.time_s == pytest.approx(30, abs=0.5)
 
 
+def test_a_machine_near_the_mains_pitch_is_not_mains():
+    """A steady tone at 240.38 Hz skipped in an unedited video near a helicopter. Mains stays closer to 240."""
+    t = np.arange(60 * RATE) / RATE
+    noise = np.random.default_rng(3).normal(0, 1, len(t))
+    for pitch, cuts in ((240.05, 1), (240.38, 0)):
+        tone = np.sin(2 * np.pi * pitch * t + np.where(t < 30, 0, 2.0))
+        assert len(C.hum_breaks((noise + tone).astype(np.float32), RATE)) == cuts
+
+
 def test_a_drifting_grid_or_a_switched_machine_is_not_a_cut():
     """Both raised false alarms on real street recordings."""
     rng = np.random.default_rng(12)
