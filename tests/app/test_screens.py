@@ -7,6 +7,7 @@ import base64
 import json
 import math
 import os
+import re
 import shutil
 import socket
 import struct
@@ -17,6 +18,8 @@ import wave
 from pathlib import Path
 
 import pytest
+
+from flyover import __version__
 
 playwright = pytest.importorskip("playwright.sync_api")
 
@@ -335,6 +338,24 @@ def test_a_match_from_a_wide_search_is_possible_not_confirmed(page):
     assert "%" not in text and "within 3.3 km" in text
 
 
+def test_every_place_has_coordinates_to_copy(page):
+    sample(page, "One flyover, time known to 2 hours")
+    page.click("#to-flyovers")
+    page.click("#locate")
+    page.wait_for_selector(".pin")
+    places = page.locator(".coordinates")
+    assert places.count() == page.locator(".spots li").count() > 0
+    text = places.first.locator("code").inner_text()
+    assert re.fullmatch(r"-?\d+\.\d{4}, -?\d+\.\d{4}", text)
+    page.evaluate("""document.addEventListener('copy', () => {
+        window.copied = String(getSelection()) || document.activeElement.value;
+    })""")
+    page.evaluate("() => { navigator.clipboard.writeText = () => Promise.reject(new Error('refused')); }")
+    places.first.get_by_text("Copy").click()
+    assert page.evaluate("window.copied") == text
+    assert places.first.locator("button").inner_text() == "Copied"
+
+
 def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")
@@ -356,12 +377,14 @@ def test_suggested_planes_wait_for_a_yes(page, tmp_path):
     assert page.locator("#finds li").count() == 2 and rows(page).count() == 0
     page.locator("#finds li").first.get_by_text("Add").click()
     assert page.locator("#finds li").count() == 1 and rows(page).count() == 1
+    assert "false" not in page.locator("#finds").inner_text()
     page.locator("#finds li button").last.click()
     assert page.locator("#finds li").count() == 0 and rows(page).count() == 1
     assert page.locator("#finds").inner_text() == ""  # not "no plane was found"
 
 
-def test_all_likely_finds_can_be_added_at_once(page, tmp_path):
+@pytest.mark.parametrize("button, left", [("Add all 3", 0), ("Add only the 2 likely ones", 1)])
+def test_finds_can_be_added_at_once(page, tmp_path, button, left):
     if not shutil.which("ffmpeg"):
         pytest.skip("needs ffmpeg")
     path = tmp_path / "quiet.wav"
@@ -385,8 +408,8 @@ def test_all_likely_finds_can_be_added_at_once(page, tmp_path):
     page.locator("#place-list li").first.click()
     page.wait_for_selector("#to-flyovers:enabled")
     page.click("#to-flyovers")
-    page.get_by_text("Add all 2 likely ones").click()
-    assert page.locator("#finds li").count() == 1 and rows(page).count() == 2
+    page.get_by_text(button).click()
+    assert page.locator("#finds li").count() == left and rows(page).count() == 3 - left
 
 
 def test_a_box_that_cannot_be_used_keeps_the_search_off(page, tmp_path):
@@ -495,4 +518,4 @@ def test_jets_have_their_own_picture_and_boxes(page, tmp_path):
 
 def test_the_version_is_on_screen(page):
     page.wait_for_selector("#version:not(:empty)")
-    assert page.locator("#version").inner_text() == "Version 3.1"
+    assert page.locator("#version").inner_text() == f"Version {__version__.removesuffix('.0')}"

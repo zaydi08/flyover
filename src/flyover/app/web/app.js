@@ -426,7 +426,7 @@ async function lookForCuts(recording) {
   } catch (e) { if (state.recording === recording) $('#cut-check').textContent = ''; throw e; }
 }
 
-/** Finds are often wrong, so each waits for the person and none is searched on its own. */
+/** Finds are often wrong, so the person chooses which to add and none is searched on its own. */
 async function suggestPlanes(recording) {
   $('#finds').textContent = 'Listening for planes…';
   let finds = [];
@@ -439,8 +439,10 @@ function listFinds(finds, handled = false) {
   if (!finds.length) return $('#finds').replaceChildren(h('b', {}, 'No plane tone that can be measured was found. '), 'Planes may still have passed: high or distant ones, and many jets, leave no tone that stands out. Flyover needs a tone that falls as a plane passes, or the ripple of its echo. If you see a line that slopes down, box it.');
   const rest = (f) => listFinds(finds.filter((x) => x !== f), true);
   const likely = finds.filter((f) => f.confidence === 'likely');
-  const all = likely.length > 1 && h('button', { type: 'button', onclick: () => { listFinds(finds.filter((f) => !likely.includes(f)), true); for (const f of likely) gram.accept(f.box, f.kind ?? 'propeller', f.confidence); } }, `Add all ${likely.length} likely ones`);
-  $('#finds').replaceChildren(h('p', {}, 'These may be planes. About half of such finds are wrong, so look at each before adding it.'), ...[all].filter(Boolean), h('ul', { className: 'chips' }, finds.map((f) => {
+  const add = (some, text, className = '') => some.length > 1 && h('button', { type: 'button', className, onclick: () => { listFinds(finds.filter((f) => !some.includes(f)), true); for (const f of some) gram.accept(f.box, f.kind ?? 'propeller', f.confidence); } }, text);
+  const all = add(finds, `Add all ${finds.length}`, 'primary'), sure = likely.length < finds.length && add(likely, `Add only the ${likely.length} likely ones`);
+  $('#finds').replaceChildren(h('p', {}, 'Add them all for the best search. About half may be wrong, but the search trusts the doubtful ones less, and one of them can settle the place. Leave out any you know is not a plane.'),
+    ...(all ? [h('div', { className: 'add' }, all, sure)] : []), h('ul', { className: 'chips' }, finds.map((f) => {
     const { box, kind = 'propeller' } = f, middle = (box.t_start_s + box.t_end_s) / 2, half = Math.max(30, box.t_end_s - box.t_start_s);
     return h('li', {}, `${f.confidence === 'likely' ? 'Likely' : 'Possible'}${kind === 'jet' ? ', probably a jet,' : ''} at ${clock(f.time_s)}`,
       h('button', { type: 'button', className: 'plain', onclick: attempt(async () => { await gram.setBand(kind); gram.show(middle - half, middle + half); }) }, 'Look'),
@@ -562,8 +564,7 @@ async function showResult(r) {
       const bar = h('span', { className: 'bar' });
       bar.style.width = `${(spot.probability / most) * 100}%`;
       return h('li', {}, h('button', { type: 'button', onclick: async () => (await map('result-map')).go(spot) },
-        h('b', {}, String(i + 1)), h('span', {}, `${spot.near.km} km from ${spot.near.label}${spot.near_m ? `, within ${reach(spot.near_m)}` : ''}`), trusted && h('span', {}, percent(spot.probability)), trusted && bar,
-        h('small', {}, `${spot.lat.toFixed(4)}, ${spot.lon.toFixed(4)}`)));
+        h('b', {}, String(i + 1)), h('span', {}, `${spot.near.km} km from ${spot.near.label}${spot.near_m ? `, within ${reach(spot.near_m)}` : ''}`), trusted && h('span', {}, percent(spot.probability)), trusted && bar), coordinates(spot));
     })), r.true_spot && h('p', {}, `The diamond on the map is where the simulated listener really was, ${distance(first, r.true_spot)} from spot 1.`)));
   }
   if (runs) {
@@ -580,6 +581,28 @@ async function showResult(r) {
   const view = await map('result-map');
   view.setArea(state.request.area, false);
   await view.setResult(r, (i) => view.go(r.spots[i]));
+}
+
+/** Latitude and longitude, to about 10 m, in the form that map apps take. */
+function coordinates({ lat, lon }) {
+  const text = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+  const copy = h('button', { type: 'button', className: 'plain', 'aria-label': `Copy ${text}`, onclick: async () => {
+    copy.textContent = (await toClipboard(text)) ? 'Copied' : 'Select it to copy';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
+  } }, 'Copy');
+  return h('div', { className: 'coordinates' }, h('span', {}, 'Lat, long'), h('code', {}, text), copy);
+}
+
+/** The Mac's web view can refuse the clipboard API, and then the older way still works. */
+async function toClipboard(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* try the older way */ }
+  const field = h('textarea', { value: text, className: 'offscreen' }), back = document.activeElement;
+  document.body.append(field);
+  field.select();
+  const done = document.execCommand('copy');
+  field.remove();
+  back?.focus();
+  return done;
 }
 
 /** A radius, rounded up so that it never claims too much. */

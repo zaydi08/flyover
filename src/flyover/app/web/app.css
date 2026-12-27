@@ -127,7 +127,8 @@ dt { font-size: 12px; color: var(--muted); }
 #readout:empty { display: none; }
 #boxes-area { flex: 0 1 230px; min-height: 150px; display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 20px; }
 #boxes-area > div { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; min-height: 0; }
-#finds { font-size: 13px; color: var(--muted); display: grid; gap: 6px; max-height: 110px; overflow: auto; }
+#finds { font-size: 13px; color: var(--muted); display: grid; gap: 6px; max-height: 150px; overflow: auto; }
+#finds .add { display: flex; gap: 8px; }
 #finds:empty { display: none; }
 #boxes { grid-row: 2; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 #boxes table { width: 100%; border-collapse: collapse; }
@@ -160,9 +161,11 @@ dt { font-size: 12px; color: var(--muted); }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .stats dd { font-size: 20px; font-weight: 650; }
 .warn { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--control); font-size: 13px; display: grid; gap: 6px; justify-items: start; }
-.spots button { width: 100%; display: grid; grid-template-columns: 22px 1fr auto; gap: 2px 8px; border: 0; padding: 7px 6px; text-align: left; white-space: normal; }
+.spots li > button { width: 100%; display: grid; grid-template-columns: 22px 1fr auto; gap: 2px 8px; border: 0; padding: 7px 6px; text-align: left; white-space: normal; }
 .spots .bar { grid-column: 2 / 4; height: 5px; border-radius: 0 3px 3px 0; background: var(--accent); min-width: 2px; }
-.spots small { grid-column: 2 / 4; }
+.coordinates { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 0 6px 8px 36px; font-size: 13px; color: var(--muted); }
+.coordinates code { font: inherit; color: var(--ink); user-select: all; -webkit-user-select: all; }
+.offscreen { position: fixed; left: -999px; }
 .plane { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
 .plane svg, .chance svg { width: 100%; display: block; overflow: visible; }
 .plane table { width: 100%; border-collapse: collapse; font-size: 13px; }
