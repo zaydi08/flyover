@@ -18,8 +18,18 @@ true spot. Four recorded planes matched the sound: two airliners and two propell
 
 ![Flyover 3.2 on a Mac: the whole contiguous US searched, one place found on Long Island](results/real/video-clip.png)
 
-**Unseen real recordings, version 3.1.** Seven places never used during development, with the code frozen beforehand
-and the start time known to ± 2.5 minutes:
+**Unseen real recordings, version 3.2.** 24 one-hour recordings from places never used during development, run once with
+the code frozen beforehand, the start time given and a 50 km search circle:
+
+| Named correctly | Named wrongly | No answer | Named with flights from the wrong day |
+|---|---|---|---|
+| 1 of 24 | 1 | 22 | 0 of 24 |
+
+The correct one was 0.56 km off and the wrong one 8.1 km. Both claimed a radius of 0.23 km, so the stated radius can be too
+small. A test from the date alone over the whole US was stopped before any search finished.
+
+**Unseen real recordings, version 3.1.** Seven other places never used during development, with the code frozen
+beforehand and the start time known to ± 2.5 minutes:
 
 | Sound | Search area | Named correctly | Named wrongly | No answer |
 |---|---|---|---|---|
@@ -32,8 +42,8 @@ The two places named from three hours were 78 to 85 m off. With flight data from
 be false, 0 of 84 searches named one.
 
 **Development recordings, version 3.2.** The current version named 11 of 14 one-hour recordings in a 50 km circle and
-7 of 14 over the whole contiguous US, with none wrong. These recordings were used to build it, so expect less elsewhere.
-A test on 24 unseen places is under way.
+7 of 14 over the whole contiguous US, with none wrong. These recordings were used to build it, so the
+unseen tests above are the fair measure.
 
 Every test row, including the misses, is in [results/](results/).
 
@@ -62,7 +72,7 @@ Every test row, including the misses, is in [results/](results/).
 
 ## Limits
 
-- Most recordings get no answer. Short clips rarely hold enough planes.
+- Most recordings get no answer, and a named place can still be wrong. Short clips rarely hold enough planes.
 - Planes missing from the flight data can't be matched, and loud places hide the rest.
 - Long outdoor recordings in a quiet place near an airport, with an exact start time, work best.
 

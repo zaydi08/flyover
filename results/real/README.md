@@ -26,3 +26,26 @@ after (US). Any place named then is wrong.
 
 To run it again: `experiments/eclipse_passes.py` listens to the sound, and `experiments/real.py --sound DIR` searches, with `--join` for
 three hours at once. The true places come from each Zenodo record and stay out of this repository.
+
+# Version 3.2 on 24 new places
+
+A one-time test at commit 76bee60: 24 one-hour daytime recordings from Eclipse Soundscapes (Zenodo, 6 to 10 April 2024,
+CC BY 4.0), drawn at random from sites no version was built or tested on. The planes were found automatically and nothing
+was adjusted by hand. The app was given the start time from the file name and a 50 km circle around a point up to 35 km
+from the true place. "Right" means the true place is inside the stated radius or within 1 km.
+
+- **1 right, 1 wrong, 22 no answer.** Right: 0.56 km off, stated radius 0.23 km, 4 planes, score 10.7. Wrong: 8.1 km off,
+  stated radius 0.23 km, 2 planes, score 11.6.
+- Of the 22, 15 had not enough evidence, 4 no usable plane, 2 lost every find to a suspected cut, and 1 had no flight data.
+- With flights from another day, 0 of 24 named a place. Seven of those couldn't be searched, for the same reasons as above.
+- Volunteers typed in the places, so one can be mistaken. That wasn't checked for the wrong answer, so it counts as wrong.
+- The test from the date alone over the whole US was stopped before any of its 12 searches finished. Version 3.1 was
+  stopped early on the same recordings, so the two versions can't be compared on them.
+- Rows: `version-3.2-24-places.jsonl`. Test `A` is the right day and `C` another day. These places are used up as a test.
+
+# The video clip
+
+`video-clip.png` is version 3.2 on a Mac with the one-hour test clip from the video in the main README, given only its date
+and the contiguous US: one place listed, about 90 m from the true spot, "possible, not confirmed", four planes matched. An
+earlier run of the same version on another machine matched three planes and gave the same place and label (score 9.3, 10
+needed). The clip was also used while building 3.2.
