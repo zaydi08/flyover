@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from numba import njit
@@ -12,6 +13,7 @@ from numba import njit
 EARTH_R = 6371008.8
 STEP = 5.0
 MAX_GAP = 30.0  # seconds; longer holes in a track are left as holes
+ROWS_AT_ONCE = 2_000_000  # points turned into nodes together
 
 
 @dataclass
@@ -86,7 +88,7 @@ def _resample(tr, t, lat, lon, z, gs, trk, step, max_gap):
 
 def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP, between=None) -> Nodes:
     """between: only read points within these times, in seconds since epoch0."""
-    parts, icaos, types, kinds, base = [], [], [], [], 0
+    fields, icaos, types, kinds, base = [[] for _ in range(9)], [], [], [], 0
     for path in paths:
         want = pc.field("cls").isin(list(classes))
         if between:
@@ -97,34 +99,48 @@ def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP, between=None
         typ, cls = tab["type"].combine_chunks(), tab["cls"].combine_chunks()
         code = icao.indices.to_numpy()
         first = np.r_[0, np.flatnonzero(np.diff(code)) + 1][: len(code)]  # none if there are no rows
-        tr = np.repeat(np.arange(len(first)), np.diff(np.r_[first, len(code)])).astype(np.int64)
-
-        def col(name, scale):
-            return tab[name].to_numpy().astype(float) * scale  # noqa: B023
-
-        t = tab["t"].to_numpy() / 100 - epoch0
-        gs, trk = tab["gs"].to_numpy(), tab["trk"].to_numpy()
-        out, who = _resample(
-            tr, t, col("lat", 1e-5), col("lon", 1e-5), col("z", 1.0),
-            np.where(gs < 0, -1, gs * 0.1), np.where(trk < 0, -1, trk * 0.1), step, MAX_GAP,
-        )  # fmt: skip
         kind = np.array(cls.take(first).to_pylist())
-        known = kind == "P"
+        ends = np.r_[first[1:], len(code)]
+        # A whole day of the country has tens of millions of points. Taking some aircraft at a time keeps memory low.
+        a = 0
+        while a < len(first):
+            b = max(int(np.searchsorted(ends, first[a] + ROWS_AT_ONCE, "right")), a + 1)
+            part = _nodes(
+                tab.slice(first[a], ends[b - 1] - first[a]), np.arange(a, b), ends[a:b] - first[a:b], epoch0, step
+            )
+            who = part.pop()
+            for f, x in zip(fields, [*part, (kind == "P")[who], who + np.int32(base)], strict=True):
+                f.append(x)
+            a = b
         kinds.append(kind)
-        parts.append((out, who + base, known[who]))
         icaos.append(np.array(icao.take(first).to_pylist()))
         types.append(np.array(typ.take(first).to_pylist()))
         base += len(first)
-    o = np.concatenate([p[0] for p in parts])
-    o = o[:, :].T
-    speed = np.hypot(o[4], o[5])
-    keep = (speed > 15) & (speed < 220)  # taxiing and bad velocities
-    return Nodes(
-        o[0][keep], np.radians(o[1][keep]), np.radians(o[2][keep]),
-        *(o[i][keep].astype(np.float32) for i in range(3, 7)),
-        np.concatenate([p[2] for p in parts])[keep], np.concatenate([p[1] for p in parts])[keep],
-        np.concatenate(icaos), np.concatenate(types), epoch0, np.concatenate(kinds),
+        del tab, icao, typ, cls, code
+        pa.default_memory_pool().release_unused()  # it would keep hundreds of MB for a next read
+    whole = []
+    for f in fields:
+        whole.append(np.concatenate(f) if f else np.empty(0))
+        f.clear()
+    return Nodes(*whole, np.concatenate(icaos), np.concatenate(types), epoch0, np.concatenate(kinds))
+
+
+def _nodes(tab, tracks, counts, epoch0, step):
+    """Time, lat, lon, height, velocity and track of every node of the aircraft in a piece of a flight file."""
+
+    def col(name, scale):
+        return tab[name].to_numpy().astype(float) * scale
+
+    t = tab["t"].to_numpy() / 100 - epoch0
+    gs, trk = tab["gs"].to_numpy(), tab["trk"].to_numpy()
+    out, who = _resample(
+        np.repeat(tracks, counts).astype(np.int64), t, col("lat", 1e-5), col("lon", 1e-5), col("z", 1.0),
+        np.where(gs < 0, -1, gs * 0.1), np.where(trk < 0, -1, trk * 0.1), step, MAX_GAP,
     )  # fmt: skip
+    speed = np.hypot(out[:, 4], out[:, 5])
+    keep = (speed > 15) & (speed < 220)  # taxiing and bad velocities
+    o = out[keep].T
+    return [o[0].copy(), np.radians(o[1]), np.radians(o[2]), *(o[i].astype(np.float32) for i in range(3, 7)), who[keep]]
 
 
 @njit(cache=True)
