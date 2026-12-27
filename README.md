@@ -1,158 +1,105 @@
 # Flyover
 
-Find where a recording was made from the planes in its background.
+Flyover estimates where a recording was made from the planes in its background.
 
-Give Flyover a video or audio file, a rough time and a rough place. It looks for faint aircraft,
-matches the way their pitch falls against historical flight tracks, and returns a map of the most
-likely spots, how confident it is, and which aircraft matched. When the match isn't convincing it
-says "not enough evidence".
+As a plane passes, its engine tones fall in pitch. How far and how fast they fall depends on the plane's path and on
+where the listener stands. Flyover finds these faint tones in a video or audio file, compares them with recorded flight
+tracks, and maps the most likely places. If the match could be luck, it says "not enough evidence".
 
-**Status: early, and it usually has no answer.** Version 3 searches with airliners as well as propeller planes. In a
-one-time test on 19 real one-hour recordings kept aside, it named a place for one, correctly. The newer search was
-tested once on seven new places, three hours each: it named two, both within 100 m, even with only "somewhere in the
-US" as a hint, and gave no answer for the other five. See the results below.
+It is a desktop app for Mac and covers the contiguous US.
 
-## Inspiration
+## Results
 
-This project was inspired by a video from the YouTube channel colsto, which showed that faint aircraft
-sounds in a recording can reveal where it was made. The general approach (Doppler curves matched to ADS-B
-tracks, with several flyovers scored together) comes from that video. The code here is my own
-implementation, and colsto is not affiliated with this project. Video: https://www.youtube.com/watch?v=UytYrhYLOKI
+**Unseen real recordings, version 3.1.** Seven places never used during development, with the code frozen beforehand
+and the start time known to ± 2.5 minutes:
 
-## What this project adds
-
-- Rough or unknown time and location as real inputs, handled with probabilities
-- Confidence that is measured, not made up, plus the ability to say "not enough evidence"
-- A benchmark on recordings with known locations
-
-## Does it work? Real recordings
-
-### The newest search, on seven new places
-
-| Sound | Place hint | Named, all right | Wrong | No answer | Named with a wrong day |
-|---|---|---|---|---|---|
-| 3 hours | 50 km | 2 of 7 | 0 | 5 | 0 of 14 |
-| 3 hours | contiguous US | 2 of 7 | 0 | 5 | 0 of 7 |
-| 1 hour | 50 km | 1 of 21 | 0 | 20 | 0 of 42 |
-| 1 hour | contiguous US | 0 of 21 | 0 | 21 | 0 of 21 |
-
-Start time known to ± 2.5 minutes. "Wrong day" is the same sound with flights from another day. Details and limits:
-[results/real/README.md](results/real/README.md).
-
-### Version 3, the search before it
-
-One-hour public recordings at known places (Eclipse Soundscapes on Zenodo, April 2024). The
-planes were found in the sound automatically. "Right" means the true place lies inside the radius Flyover stated, or
-within 1 km.
-
-| Place hint | Start time | Kept aside (19) | Named with flights from a wrong day | Tuning (14) |
+| Sound | Search area | Named correctly | Named wrongly | No answer |
 |---|---|---|---|---|
-| 50 km | ± 2.5 min | 1 right, 0 wrong, 18 no answer | 0 of 31 | 9 right, 0 wrong, 5 no answer |
-| 50 km | ± 5 min | 1 right, 0 wrong, 18 no answer | 0 of 18 | not run |
-| 50 km | ± 30 min | 0 right, 0 wrong, 19 no answer | 0 of 18 | 9 right, 0 wrong, 5 no answer |
-| 50 km | ± 120 min | 0 right, 0 wrong, 19 no answer | 0 of 18 | not run |
-| contiguous US | ± 2.5 min | 0 right, 1 wrong, 18 no answer | not run | 6 right, 0 wrong, 8 no answer |
+| 3 hours | 50 km circle | 2 of 7 | 0 | 5 |
+| 3 hours | contiguous US | 2 of 7 | 0 | 5 |
+| 1 hour | 50 km circle | 1 of 21 | 0 | 20 |
+| 1 hour | contiguous US | 0 of 21 | 0 | 21 |
 
-- **Tuning recordings look much better than the test, so don't expect their numbers.** Their sites were also used to
-  build the detector, and they have more clear engine tones: 11 of 14 have four or more, against 5 of the 19 kept aside.
-- **Whole-US answers aren't trusted yet.** The only one version 3 named was wrong, 3,694 km off. The newer search got both
-  of its whole-US answers right, but two are few, so the app still shows such places as possible, not confirmed.
-- **Silence helps, on the tuning recordings only.** Counting planes that should have been heard but weren't gave 9 right
-  and 0 wrong. Without it: 8 right and 1 wrong.
-- All rows, errors and radii: [results/real/table.md](results/real/table.md).
+The two places named from three hours were 78 to 85 m off. With flight data from the wrong day, where any named place would
+be false, 0 of 84 searches named one.
 
-What helps most: a long recording (three hours did better than one), outdoors in a quiet place near an airport, an area, and an exact
-start time.
+**Development recordings, version 3.2.** The current version named 11 of 14 one-hour recordings in a 50 km circle and
+7 of 14 over the whole contiguous US, with none wrong. From only a date and "contiguous US", it placed the one-hour test
+clip from the video below about 10 m from the true spot. These recordings were used to build it, so expect less elsewhere.
+A test on 24 unseen places is under way.
 
-## Simulated results for the first search (M0)
+Every test row, including the misses, is in [results/](results/).
 
-Real flight tracks from 15 and 16 July 2026, simulated listeners, simulated measurement errors. **No real
-recording was used.** Each cell says how often the true spot came first, within 1 km.
+## Hard parts
 
-| | | 50 km circle | One state | Contiguous US |
-|---|---|---|---|---|
-| **1 flyover** | ± 1 min | works, 80% | shaky, 64% | fails, 16% |
-| | ± 30 min | shaky, 49% | fails, 17% | fails, 0% |
-| | ± 2 h | fails, 33% | fails, 5% | fails, 0% |
-| | ± 6 h | fails, 15% | fails, 0% | fails, 0% |
-| **2 flyovers** | ± 1 min | works, 94% | works, 93% | works, 92% |
-| | ± 30 min | works, 95% | works, 93% | works, 89% |
-| | ± 2 h | works, 95% | works, 91% | works, 82% |
-| | ± 6 h | works, 98% | works, 90% | works, 80% |
-| **3 flyovers** | ± 1 min | works, 97% | works, 97% | works, 97% |
-| | ± 30 min | works, 97% | works, 97% | works, 97% |
-| | ± 2 h | works, 97% | works, 96% | works, 95% |
-| | ± 6 h | works, 100% | works, 100% | works, 95% |
+- **Searching a whole country for a whole day.** 24 hours of US flights is about 35 million track points. The search
+  skips only places that provably can't win. It takes 43 s on a 4-core machine, before the check against luck.
+- **Using planes too faint to notice.** At each of the 600 best places, Flyover predicts the exact pitch curve of every
+  recorded plane nearby and measures the sound along it. One faint airliner proves little, but many together separate
+  the true place from the wrong ones.
+- **Matching real flight paths.** Up to 200,000 candidate places are fitted to the curves of the planes' recorded paths,
+  including the time sound takes to arrive and an error in the recording's clock.
+- **Knowing when not to answer.** The recording is cut up between its planes, rearranged and searched again. A place is
+  named only if these copies show less than a 1% chance of luck.
+- **Making flight data small.** A day of worldwide tracks is 3 to 4 GB. Flyover cuts it to a US file of 70 to 150 MB.
 
-Expect real recordings to do worse. These runs assume every plane heard is in the flight data, the curves are
-clean, and the listener is within about 3 km of propeller traffic. When each plane had a 20% chance of being absent
-from the data (± 30 min), the true spot came first in 56 to 64% of two-flyover recordings and 84% of three-flyover
-ones. With two flyovers and one plane absent it was never first, and the 90% region held the truth only 29 to 43% of
-the time ([stress checks](results/m0/checks/table.md)). Trials, error ranges and region sizes are in
-[results/m0/table.md](results/m0/table.md); the rules are in [docs/decisions.md](docs/decisions.md).
+## What failed, and what changed
 
-## Use it responsibly
+- **Confident wrong answers.** An early version was 97% sure of a place 1,376 km from the truth. That led to the check
+  against luck.
+- **A wrong answer over the whole US.** Version 3 named one place 3,694 km off. Wide searches now need stronger evidence.
+- **Three numbers per plane weren't enough.** Closest time, distance and speed fit too many places. Flyover now compares
+  the whole pitch curve.
+- **A real plane beyond the limit.** Version 3.1 missed the video's test clip because one plane passed 6.1 km away and
+  the limit was 6 km. Propeller planes now count out to 10 km.
 
-Finding where a recording was made can also find where a person lives. Flyover is only for recordings you
-made or have permission to analyze. It takes files, not links; it does not scrape, connect to social media,
-or link several recordings to one person.
+## Limits
+
+- Most recordings get no answer. Short clips rarely hold enough planes.
+- Planes missing from the flight data can't be matched, and loud places hide the rest.
+- Long outdoor recordings in a quiet place near an airport, with an exact start time, work best.
 
 ## How it works
 
-1. Falling engine tones and the ripple of a jet's roar are found in the sound. Each gives the moment a plane was
-   closest and its distance divided by its speed; clear tones also give the speed.
-2. Every plane in the flight data leaves a mark on each place it passes: when its closest point would be heard there,
-   how far away it was and how fast it flew.
-3. For every place and start time, all heard planes are compared with those marks together. A heard plane may be missing
-   from the flight data. A plane that should have been heard but wasn't counts against the place.
-4. Each heard tone is traced point by point. Every good candidate, up to 200,000 of them, is moved to where the exact
-   curves of its planes' recorded paths fit those traces best.
-5. At the 600 best places Flyover listens for every other recorded plane too, along the curve it would have made there.
-   Planes too faint to be noticed on their own add up: at the right place many of them are a bit louder than chance.
-6. The recording is cut up between its planes, put in another order and searched again, 20 times (8 for a long time span). If luck does nearly as well as the real
-   recording, the answer is "not enough evidence".
+1. Find and trace the falling engine tones in the sound.
+2. Work out what every place would have heard from the recorded flights, and score all planes together.
+3. Fit the best candidates to the planes' exact pitch curves.
+4. Listen for every other recorded plane at the best places.
+5. Repeat the search on rearranged copies of the sound, then name a place or decline.
 
-## For developers
+The code is Python, with the search compiled by Numba.
+
+## Run it
 
 ```
 pip install -e ".[dev,data]"
 make test
 ```
 
-Python handles audio, fitting and evaluation. The search is compiled with Numba.
-Flight data lives outside the repository; see `make data`.
-
 | Path | What it is |
 |---|---|
-| `src/flyover/physics.py` | What a listener hears, and the flyover fit |
-| `src/flyover/ingest.py`, `tracks.py` | adsb.lol daily archive to Parquet, and tracks on a 5 s step |
-| `src/flyover/everywhere.py` | The search: what every place would have heard, and the check against luck |
-| `src/flyover/curves.py` | Fitting each plane's exact curve to the traced tones |
-| `src/flyover/listen.py`, `along.py` | Listening for every recorded plane around the best places |
-| `src/flyover/audio/` | Reading sound, finding and measuring flyovers, finding cuts |
-| `src/flyover/api.py`, `app/` | The desktop app and what it calls |
-| `src/flyover/search.py`, `score.py`, `locate.py`, `patches.py` | The first search, for propeller planes only |
-| `src/flyover/places.py`, `terrain.py` | Time and place hints, ground elevation |
-| `src/flyover/sim.py`, `experiments/` | Simulated recordings and the milestone experiments |
-| `results/` | Every published result, simulated and real kept apart |
-| `docs/` | Assumptions and tradeoffs, for the search, the audio and the app |
+| `src/flyover/audio/` | Finding, tracing and measuring planes in sound |
+| `src/flyover/everywhere.py` | The search and the check against luck |
+| `src/flyover/curves.py`, `listen.py` | Exact curves, and listening for faint planes |
+| `src/flyover/ingest.py`, `flights.py` | Flight data |
+| `src/flyover/api.py`, `app/` | The desktop app |
+| `experiments/`, `results/` | Tests and their results |
 
-## Related work
+## Responsible use
 
-Other people have published open-source versions of this idea. Their source was read to understand their methods; no code
-was copied or ported. [docs/prior-work.md](docs/prior-work.md) compares their methods and reported results.
+Finding where a recording was made can reveal where someone lives. Use Flyover only on recordings you made or have
+permission to analyze. It takes files only, never links.
 
-- [Sixteen1-6/Aircraft-Doppler-Geolocation](https://github.com/Sixteen1-6/Aircraft-Doppler-Geolocation)
-- [digitalis-p/doppler-locate](https://github.com/digitalis-p/doppler-locate) and
-  [benjaminchristie/doppler-locate](https://github.com/benjaminchristie/doppler-locate)
-- [D3nFaina/sound-geolocator](https://github.com/D3nFaina/sound-geolocator)
-- [dyneresearch/DopplerGPS](https://github.com/dyneresearch/DopplerGPS)
-- [EthanJamesLew/audio2loc](https://github.com/EthanJamesLew/audio2loc)
+## Credits
 
-## Data and licenses
+Inspired by [this video by colsto](https://www.youtube.com/watch?v=UytYrhYLOKI), which showed the approach. The code is
+an independent implementation, and colsto is not affiliated with it.
 
-Code: MIT. Flight tracks: [adsb.lol](https://adsb.lol) daily history, made available under the
-[Open Database License](https://opendatacommons.org/licenses/odbl/1-0/). Aircraft types:
-[tar1090-db](https://github.com/wiedehopf/tar1090-db). Terrain: Copernicus DEM GLO-90, © DLR e.V. 2010-2014
-and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA; all
-rights reserved.
+Flight tracks: [adsb.lol](https://adsb.lol), [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Aircraft types:
+tar1090-db. Test recordings: Eclipse Soundscapes on Zenodo, CC BY 4.0. Terrain: Copernicus DEM GLO-90, © DLR e.V.
+2010-2014 and © Airbus Defence and Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA; all
+rights reserved. Cities: [GeoNames](https://www.geonames.org/), CC BY 4.0. State outlines: US Census Bureau, through
+us-atlas (ISC). Street map: [OpenFreeMap](https://openfreemap.org/), © OpenMapTiles, data from
+[OpenStreetMap](https://www.openstreetmap.org/copyright).
+
+Code: [MIT](LICENSE).

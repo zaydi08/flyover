@@ -34,7 +34,7 @@ MAX_AGL_M = {"J": 5500.0}
 MAX_AGL_OTHER_M = 10000.0
 MAX_SPEED = 400.0  # m/s; anything faster between two points is a position jump
 # Height of the WGS84 ellipsoid above mean sea level varies from about -8 to -37 m over the
-# contiguous US. One constant is good to ~20 m; see docs/decisions.md.
+# contiguous US. One constant is good to ~20 m.
 GEOID_CONUS_M = -30.0
 # A point is left out when the straight line between its kept neighbours passes this close to it.
 THIN_M, THIN_Z, THIN_GAP = 20.0, 12.0, 25.0

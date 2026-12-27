@@ -8,4 +8,4 @@ database and are offered under the same license.
 
 `dem_conus.npz` is Copernicus DEM GLO-90 averaged to 30 arc-seconds. © DLR e.V. 2010-2014 and © Airbus Defence and
 Space GmbH 2014-2018, provided under COPERNICUS by the European Union and ESA; all rights reserved. `types.json` comes
-from [tar1090-db](https://github.com/wiedehopf/tar1090-db).
+from tar1090-db.

@@ -35,5 +35,5 @@ jobs:
       - name: Publish
         run: |
           gh release view flight-days-3 > /dev/null 2>&1 || gh release create flight-days-3 --latest=false \
-            --title "Flight days, propeller planes up to 10 km" --notes-file docs/flight-days.md
+            --title "Flight days, propeller planes up to 10 km" --notes-file .github/flight-days.md
           gh release upload flight-days-3 --clobber "data/tracks/$DAY.parquet" data/aux/dem_conus.npz data/aux/types.json

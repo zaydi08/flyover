@@ -382,7 +382,7 @@ def locate(request, flyovers, progress, simulated=False) -> dict:
 
 
 def tested(request) -> bool:
-    """Whether the hints are narrow enough to trust an ordinary match (docs/decisions-app.md)."""
+    """Whether the hints are narrow enough to trust an ordinary match."""
     area = request["area"]
     near = area["kind"] == "circle" and area["radius_km"] <= TESTED_KM
     starts = [_start(w) for w in request["windows"]]
