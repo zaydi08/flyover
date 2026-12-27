@@ -14,9 +14,12 @@ from .terrain import elevation
 from .tracks import EARTH_R, MAX_GAP
 
 C = 340.0
-MODEL_SD = 0.003  # ln pitch: wind, position errors and what else the recorded path doesn't tell
-BAD = 0.007  # rms in ln pitch over which a line is left out
-LOST = -1.5  # ln evidence of a line left out
+MODEL_SD = np.array([0.003, 0.007])  # propeller planes and jets, ln pitch: wind, position errors and what else the recorded path doesn't tell
+BAD = np.array([0.008, 0.014])  # rms in ln pitch over which a line is left out
+# How well lines fit at true places of the building recordings, for propeller planes and jets: middle and spread of
+# ln(rms), and the share that fits like that at all. At false places a first line fits about as often, because the
+# place can move to suit it. A second one must then fit without help, which few do: 0.4% below 0.004.
+REAL = np.array([[np.log(0.0030), 0.38, 0.75], [np.log(0.0063), 0.45, 0.80]])
 ROOM_M, ROOM_S = 1500.0, 6.0  # how far a place and its start may move, as one standard deviation
 
 
@@ -144,7 +147,7 @@ def settle(lat, lon, start, who, lines, n, nd, vel, track, zargs, clock, steps=6
 
 
 @njit(cache=True, parallel=True)
-def settle_all(rows, who, lines, n, nd, vel, track, zargs, clock):
+def settle_all(rows, who, lines, n, nd, vel, track, zargs, clock, bad):
     """settle() for every row (lat, lon, start). Out: lat, lon, start, 6 of the covariance, then rms and share used."""
     m = who.shape[1]
     out = np.full((len(rows), 9 + 2 * m), np.nan)
@@ -154,17 +157,17 @@ def settle_all(rows, who, lines, n, nd, vel, track, zargs, clock):
         for _ in range(m):
             p, r, used, A = settle(lat, lon, start, mine, lines, n, nd, vel, track, zargs, clock)
             # A line that can't be made to fit was traced or matched wrongly: go on without it.
-            worst, at, count = BAD, -1, 0
+            worst, at, count = 1.0, -1, 0
             for j in range(m):
                 if used[j]:
                     count += 1
                     rms = np.sqrt((r[j] ** 2).sum() / lines[j, 2, : n[j]].sum())
-                    if rms > worst:
-                        worst, at = rms, j
+                    if rms / bad[j] > worst:
+                        worst, at = rms / bad[j], j
             if at < 0 or count < 2:
                 break
             mine[at] = -1
-            out[q, 9 + at] = worst
+            out[q, 9 + at] = worst * bad[at]
             out[q, 9 + m + at] = -1.0
         out[q, 0] = lat + p[1] / EARTH_R
         out[q, 1] = lon + p[0] / (np.cos(lat) * EARTH_R)
@@ -179,14 +182,14 @@ def settle_all(rows, who, lines, n, nd, vel, track, zargs, clock):
     return out
 
 
-def pack(lines, points=40):
+def pack(lines, jet, points=40):
     """Lines (t, y, sd) or None as one array [line, (time, ln pitch, weight), point] and the points in each."""
     out, n = np.zeros((len(lines), 3, points)), np.zeros(len(lines), np.int64)
     for j, x in enumerate(lines):
         if x is None:
             continue
         t, y, sd = x
-        w = 1 / (sd**2 + MODEL_SD**2)
+        w = 1 / (sd**2 + MODEL_SD[int(jet[j])] ** 2)
         if len(t) > points:  # neighbours joined
             k = np.arange(len(t)) * points // len(t)
             whole = np.bincount(k, w)
@@ -196,7 +199,7 @@ def pack(lines, points=40):
     return out, n
 
 
-def weigh(rows, lines, n, nodes, zargs, half):
+def weigh(rows, lines, n, jet, nodes, zargs, half):
     """Rows of everywhere.refine() moved to where the traced lines fit best, and scored by how well they do."""
     m = len(n)
     who = np.where(np.isfinite(rows[:, :1]), rows[:, 11:], -1).astype(np.int64)
@@ -205,12 +208,8 @@ def weigh(rows, lines, n, nodes, zargs, half):
         return rows
     nd = (nodes.t, nodes.lat, nodes.lon, nodes.z)
     vel = tuple(np.asarray(v, np.float64) for v in (nodes.vx, nodes.vy, nodes.vz))
-    o = settle_all(rows[good, 2:5], who[good], lines, n, nd, vel, nodes.track, zargs, max(min(half, ROOM_S), 0.5))
-    if KEEP is not None:
-        KEEP.append((rows[good].copy(), o, n))
-    rms, used = o[:, 9 : 9 + m], o[:, 9 + m :]
-    says = np.where(used > 0.6, np.maximum(belief(np.where(used > 0, rms, 1.0)), LOST), 0.0)
-    says = np.where((used < 0) | (used > 0) & (used <= 0.6), LOST, says).sum(1)
+    o = settle_all(rows[good, 2:5], who[good], lines, n, nd, vel, nodes.track, zargs, max(min(half, ROOM_S), 0.5), BAD[jet.astype(int)])
+    says = belief(o[:, 9 : 9 + m], o[:, 9 + m :], jet)
     out = rows.copy()
     c, d = rows[good, 5:11], o[:, 3:9]
     out[good, 0] += says + 0.5 * (_volume(c) - _volume(d))
@@ -218,11 +217,18 @@ def weigh(rows, lines, n, nodes, zargs, half):
     return out
 
 
-KEEP = None
-
-
-def belief(rms):
-    return np.interp(np.log(np.maximum(rms, 1e-4)), np.log([0.002, 0.004, 0.008, 0.016]), [4.0, 2.0, -2.0, -5.0])
+def belief(rms, used, jet):
+    """ln evidence of lines that fit this well, for each row of (rows, lines). used: see settle_all()."""
+    fits = (used > 0.6) & np.isfinite(rms)
+    lost = np.isfinite(used) & (used != 0) & ~fits
+    at, wide, share = REAL[jet.astype(int)].T
+    x = np.maximum(np.log(np.clip(np.where(fits, rms, 1.0), 1e-4, 1.0)), at - 0.07)
+    real = share * np.exp(-0.5 * ((x - at) / wide) ** 2) / wide / np.sqrt(2 * np.pi) + (1 - share) / 1.6
+    alone = np.log(real / 0.32)
+    more = np.log(real / np.minimum(3.2 * 0.0044 * (np.exp(x) / 0.004) ** 3.2, 0.35))
+    first = np.argmin(np.where(fits, x - at, np.inf), 1)
+    says = np.where(np.arange(rms.shape[1]) == first[:, None], alone, more)
+    return np.where(fits, says, np.where(lost, np.log((1 - share) / 0.95), 0.0)).sum(1)
 
 
 def _volume(c):

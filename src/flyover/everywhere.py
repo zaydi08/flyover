@@ -46,6 +46,7 @@ LN_TAU = (2.9, 0.8)  # ln(distance / speed) of passes in general: mean and sd
 LN_V_SPAN = 1.6
 LOW = 0.5  # planes lower in the sky than this (height over distance) are often missed: their silence isn't counted
 ONE_PASS = 40.0  # s, closest points of one plane nearer in time than this are one pass
+LISTEN = 600  # best places where every plane around is listened for
 SAME_S, SAME_CELLS = 12.0, 2.5  # cells this close with starts this close are one candidate
 BIN = 5.0  # s, step of the hearing distance over time
 TIME_SD = 1.0  # s, wind and timing errors on each closest approach
@@ -568,6 +569,19 @@ def _around(lat, lon, start, length, L, nd, track, cls, reach, zargs):
     return out[:n]
 
 
+@njit(cache=True, parallel=True)
+def passing(places, first, legs, nd, track, cls, reach, length, zargs, most):
+    """Nodes where a plane passes closest to each place while it was recorded, -1 beyond the last."""
+    who = np.full((len(places), most), -1)
+    for q in prange(len(places)):
+        lat, lon, start = places[q]
+        A = _around(lat, lon, start, length, legs[first[q] : first[q + 1]], nd, track, cls, reach, zargs)
+        A = A[np.argsort(A[:, 1])][:most]
+        for j in range(len(A)):
+            who[q, j] = int(A[j, 3])
+    return who
+
+
 @njit(cache=True)
 def judge(
     lat, lon, start, L, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs
@@ -783,18 +797,22 @@ class Sky:
         a, b = np.meshgrid(la * size, lo * size - 4, indexing="ij")
         return np.c_[a.ravel(), b.ravel()]
 
-    def find(self, passes, length, when, where, shuffles=0, seed=0, grid_m=None, audible=None, quiet=QUIET, keep=6,
-             polish=None, progress=None, stop=None):  # fmt: skip
+    def find(self, passes, length, when, where, shuffles=0, seed=0, grid_m=None, audible=None, quiet=QUIET, keep=None,
+             polish=None, tones=None, progress=None, stop=None):  # fmt: skip
         """Score every place `where` allows, for start times `when` allows.
 
         shuffles: also score this many copies of the recording with the passes moved to random times.
         audible: distance in metres at which half the passing planes would be found, every BIN seconds, as
         {"jet": [...], "propeller": [...]} with nan where unknown.
+        tones: packed tone map (audio/together.py) from the moment the passes are timed from. With it, the best places
+        are judged by what is heard of every plane around them, not only of those that were noticed.
         progress(share done) is called now and then; stop() returning True ends the search with None.
         """
         n = self.nodes
         if grid_m is None:
             grid_m = FINE_GRID if where.area < 2e10 else 1000.0
+        if keep is None:  # the longer the time, the more chance matches in each tile come before the right one
+            keep = int(np.clip(when.half / 230, 6, 150))
         if polish is None:  # the wider the area, the more chance matches come before the right one on the coarse grid
             polish = int(np.clip(WIDE_POLISH * where.area, 1500, 200_000))
         obs, info, ln, sound = arrays(passes, length)
@@ -807,10 +825,15 @@ class Sky:
         hear = (PMAX, np.median(half, 1))
         t0, t1 = when.centre - when.half, when.centre + when.half
         rng = np.random.default_rng(seed)
-        sets = [obs]
+        sets, sounds = [obs], [tones]
+        side = np.minimum(1.2 * np.exp(obs[:, 1]), 45.0)
         for _ in range(shuffles):
             o = obs.copy()
-            o[:, 0] = scatter(obs[:, 0], length, rng)
+            if tones is None:
+                o[:, 0] = scatter(obs[:, 0], length, rng)
+            else:
+                o[:, 0], order = listen.rearrange(obs[:, 0], side, len(tones) / 2, rng)
+                sounds.append(tones[order])
             sets.append(o)
         sets = np.array(sets)
         use = (n.t > t0 - 60) & (n.t < t1 + length + 60)
@@ -822,7 +845,8 @@ class Sky:
         nd = (n.t, n.lat, n.lon, n.z)
         traced = None
         if any(p.line is not None for p in passes):
-            traced = curves.pack([p.line for p in passes])
+            jet = np.array([p.sounds == "jet" for p in passes])
+            traced = curves.pack([p.line for p in passes], jet)
         common = (nd, n.track, self.cls, info, ln, sound, MATCH, hear)
 
         def scan(grid_m, which, near=None, tick=None):
@@ -873,7 +897,7 @@ class Sky:
                 for i, u in enumerate(which):
                     lines = traced[0].copy()
                     lines[:, 0] += (sets[u][:, 0] - obs[:, 0])[:, None]
-                    out[i] = curves.weigh(out[i], lines, traced[1], n, self.terrain.args, when.half)
+                    out[i] = curves.weigh(out[i], lines, traced[1], jet, n, self.terrain.args, when.half)
             return out
 
         rows = scan(grid_m, list(range(len(sets))), tick=(lambda x: progress(0.9 * x)) if progress else None)
@@ -892,6 +916,13 @@ class Sky:
                     if more is None:
                         return None
                     rows[u] = np.concatenate([rows[u], more[0]])
+        if tones is not None:
+            use = (n.t > t0 - 100) & (n.t < t1 + length + 100)
+            wide = np.full(4, listen.REACH)
+            near = _legs(n.t, n.lat, n.lon, n.z, n.track, self.cls, wide, self.floor)
+            near = near[use[near]]
+            for u in range(len(sets)):
+                self._listen(rows[u], sounds[u], near, length, when, where, LISTEN if u == 0 else LISTEN // 3)
         out = [self._sum_up(r, when, where) for r in rows]
         if progress:
             progress(1.0)
@@ -922,11 +953,8 @@ class Sky:
             prior.append(ln[on])
         return np.concatenate(kept), np.concatenate(prior), dla, dlo, cells, nx
 
-    def _sum_up(self, rows, when, where):
-        """Hypotheses to spots with probabilities."""
-        rows = rows[np.isfinite(rows[:, 0])]
-        if not len(rows):
-            return [], 0.0, 1.0
+    def _value(self, rows, when, where):
+        """ln of the probability each hypothesis holds, up to a constant, and its covariance."""
         la, lo, st, c = rows[:, 2], rows[:, 3], rows[:, 4], rows[:, 5:11]
         cov = np.empty((len(rows), 3, 3))
         for a, b, q in ((0, 0, 0), (0, 1, 1), (1, 1, 2), (0, 2, 3), (1, 2, 4), (2, 2, 5)):
@@ -934,6 +962,33 @@ class Sky:
         edge = np.clip(st, when.centre - when.half, when.centre + when.half)
         v = rows[:, 0] + where.ln(la, lo) + when.ln(edge) - 0.5 * ((st - edge) / 2) ** 2
         v += 1.5 * np.log(2 * np.pi) + 0.5 * np.linalg.slogdet(cov)[1]
+        return v, cov
+
+    def _listen(self, rows, tones, legs, length, when, where, most):
+        """Replace the cost of silence of the best places by what is heard of the planes around them, in place."""
+        ok = np.flatnonzero(np.isfinite(rows[:, 0]))
+        if not len(ok):
+            return
+        v = np.nan_to_num(self._value(rows[ok], when, where)[0], nan=-np.inf)
+        ok = ok[np.argsort(-v)][: 50 * most]
+        r = rows[ok]
+        key = np.c_[np.round(r[:, 2] * EARTH_R / 150), np.round(r[:, 3] * EARTH_R * 0.8 / 150), np.round(r[:, 4] / 3)]
+        _, first, group = np.unique(key.astype(np.int64), axis=0, return_index=True, return_inverse=True)
+        best = np.argsort(first)[:most]
+        pick = first[best]
+        who, heard = listen.listen(tones, self.nodes, self.cls, legs, self.terrain.args, r[pick, 2:5], length)
+        for q, g in enumerate(best):
+            same = np.flatnonzero(group.ravel() == g)
+            nodes = r[same, 11:].astype(np.int64)
+            many = np.repeat(who[q : q + 1], len(same), 0), np.repeat(heard[q : q + 1], len(same), 0)
+            rows[ok[same], 0] += listen.evidence(*many, self.cls, nodes) - r[same, 1]
+
+    def _sum_up(self, rows, when, where):
+        """Hypotheses to spots with probabilities."""
+        rows = rows[np.isfinite(rows[:, 0])]
+        if not len(rows):
+            return [], 0.0, 1.0
+        v, cov = self._value(rows, when, where)
         ok = np.isfinite(v)
         rows, v, cov = rows[ok], v[ok], cov[ok]
         who = rows[:, 11:].astype(np.int64)
@@ -1012,3 +1067,6 @@ def from_event(e, sounds="propeller"):
     m = np.array([[1, 0, 0], [0, -1 / e.v, 1], [0, 1 / e.v, 0]])
     c = m @ straight_pass_error(e) @ m.T
     return Pass(e.tca, c[0, 0] ** 0.5, float(np.log(e.d / e.v)), c[1, 1] ** 0.5, sounds, float(np.log(e.v)), c)
+
+
+from . import listen  # noqa: E402  (it uses passing() from above)

@@ -8,12 +8,12 @@ plane's overtones move together, so they are added up.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ..physics import straight_flyby
-from .together import FMIN, LOG_STEP, STEP_S, _along, _peaks
+from .together import FMIN, LOG_STEP, PACKED, STEP_S, _along, _peaks
 
 BLOCK = 4  # rows of the map per point: 2 s
 WIDE = 8  # half steps of pitch to either side of the guide, 0.375% each
@@ -21,6 +21,7 @@ FAR_TAU, FAR_S = 2.2, 100.0  # how long a tone is followed either side of the cl
 MOVE = 0.35  # cost of moving one half step sideways between two points, in noise units squared
 CLEAR = 2.0  # noise units a point must stand out by
 MIN_POINTS = 8
+UNTRACED = 0.2  # confidence in a find whose tone can't be followed
 STRAIGHT = 0.0025  # rms in ln pitch that reading a clear, straight pass leaves
 NEIGHBOURS = 3.0  # points next to each other share their errors
 
@@ -122,3 +123,37 @@ def follow(z, time, v, tau, f0=None, turns=3) -> Line | None:
     turns = np.clip(rms / STRAIGHT, 1, 3)
     cov = NEIGHBOURS * cov + np.diag(np.square([2.0 * turns, 0.10 * turns, 0.04 * turns]))
     return Line(t, y, sd, float(time), float(v), float(tau), rms, cov)
+
+
+def trace(passes, z):
+    """The passes with their traced lines and what those say about time, distance and speed. z: packed tone map.
+
+    Finds that turn out to be the same plane, such as one of its overtones, become one.
+    """
+    z = np.asarray(z, np.float32) / PACKED
+    clear, other = [], []
+    for p in passes:
+        q = None if p.ln_v is None else follow(z, p.tca, np.exp(p.ln_v), np.exp(p.ln_tau))
+        if q is not None and abs(q.time_s - p.tca) <= max(12.0, 0.8 * np.exp(p.ln_tau)):
+            clear.append((p, q))
+        else:
+            other.append((p, q))
+    kept = []
+
+    def known(q):
+        return any(abs(k.time_s - q.time_s) < 0.35 * max(k.tau, q.tau) for _, k in kept)
+
+    for p, q in sorted(clear, key=lambda x: -len(x[1].t)):
+        if not known(q):
+            kept.append((p, q))
+    out = [
+        replace(
+            p, tca=q.time_s, tca_sd=float(q.cov[0, 0] ** 0.5), ln_tau=float(np.log(q.tau)),
+            ln_tau_sd=float(q.cov[1, 1] ** 0.5), ln_v=float(np.log(q.speed)), cov=q.cov, line=(q.t, q.y, q.sd),
+        )
+        for p, q in kept
+    ]  # fmt: skip
+    for p, q in other:
+        if q is None or not known(q):
+            out.append(p if p.ln_v is None else replace(p, confidence=UNTRACED))
+    return sorted(out, key=lambda p: p.tca)
