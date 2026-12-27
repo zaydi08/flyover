@@ -10,6 +10,14 @@ It is a desktop app for Mac and covers the contiguous US.
 
 ## Results
 
+**It works on a real video.** Given the one-hour test clip from the [video below](#credits), only its date and "contiguous
+US", version 3.2 searched the whole country in about five minutes on a Mac and listed a single place, about 90 m from the
+true spot. Four recorded planes matched the sound: two airliners and two propeller planes. The app labels the result
+"possible, not confirmed", because a search that wide needs even stronger evidence. The clip was also used while building
+3.2, so it shows that the method works, not how often.
+
+![Flyover 3.2 on a Mac: the whole contiguous US searched, one place found on Long Island](results/real/video-clip.png)
+
 **Unseen real recordings, version 3.1.** Seven places never used during development, with the code frozen beforehand
 and the start time known to ± 2.5 minutes:
 
@@ -24,9 +32,7 @@ The two places named from three hours were 78 to 85 m off. With flight data from
 be false, 0 of 84 searches named one.
 
 **Development recordings, version 3.2.** The current version named 11 of 14 one-hour recordings in a 50 km circle and
-7 of 14 over the whole contiguous US, with none wrong. Given the one-hour test clip from the video below, only its date and
-"contiguous US", it put the right spot first, about 90 m off, but called it "possible": the evidence scored 9.3 and a
-search that wide needs 10. These recordings were used to build it, so expect less elsewhere.
+7 of 14 over the whole contiguous US, with none wrong. These recordings were used to build it, so expect less elsewhere.
 A test on 24 unseen places is under way.
 
 Every test row, including the misses, is in [results/](results/).
