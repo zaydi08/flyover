@@ -117,12 +117,12 @@ Building recordings, 14 sites, start known to ± 2.5 minutes. The numbers above 
 
 | Sound | Place hint | Named, all right | Wrong | Named with a wrong day |
 |---|---|---|---|---|
-| 1 hour | 50 km | 9 of 14 | 0 | 0 of 26 |
-| 15 minutes | 50 km | 10 of 50 | 0 | 0 of 94 |
-| 1 hour | contiguous US | 8 of 14 | 0 | 0 of 12 |
+| 1 hour | 50 km | 11 of 14 | 0 | 0 of 26 |
+| 15 minutes | 50 km | 8 of 50 | 0 | 0 of 94 |
+| 1 hour | contiguous US | 7 of 14 | 0 | 0 of 12 |
 
-These ran just before the scores needed for one, two and three planes were raised from 9, 7 and 6 (for the first row: from
-three planes at least).
+The scores needed were set after seeing these runs, so the counts are what the final rule gives on the same results. Errors
+were 11 m to 1.2 km.
 
 ## M0 rules, fixed before the test run
 
