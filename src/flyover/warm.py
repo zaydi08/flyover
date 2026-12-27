@@ -43,6 +43,7 @@ def _run(marker):
     if hasattr(os, "nice"):
         os.nice(10)  # give way to whatever the person is doing
     compile_all()
+    compile_listening()
     Path(marker).parent.mkdir(parents=True, exist_ok=True)
     Path(marker).touch()
 
@@ -64,6 +65,23 @@ def compile_all() -> dict:
         pq.write_table(_flights(), path)
         heard, part, _ = api.pick_flyovers(_flyovers(), [], True, 360.0)
         return api.search(request, heard, part, str(path))
+
+
+def compile_listening() -> int:
+    """Look for planes in made-up sound: one falling tone in noise. Returns how many were found."""
+    from .audio import detect, ripple, together, tones
+    from .physics import straight_flyby
+
+    found = 0
+    for rate, pitch, looks in (
+        (4000, 200.0, (detect.find_flyovers,)),
+        (12000, 2000.0, (tones.find_whines, together.find_together, ripple.find_ripples)),
+    ):
+        t = np.arange(90 * rate) / rate
+        phase = 2 * np.pi * np.cumsum(straight_flyby(t, pitch, 80.0, 600.0, 45.0)) / rate
+        x = (0.3 * np.sin(phase) + np.random.default_rng(0).normal(0, 1, len(t))).astype(np.float32)
+        found += sum(len(look(x, rate)) for look in looks)
+    return found
 
 
 def _iso(stamp):

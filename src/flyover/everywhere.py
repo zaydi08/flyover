@@ -564,6 +564,20 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
     return lat + p[1] / EARTH_R, lon + p[0] / cl, start + p[2], np.linalg.inv(H)
 
 
+@njit(cache=True)
+def _nearby(lat, lon, L, nd, cls, reach, room):
+    """The stretches that come within `room` metres of being heard here."""
+    keep = np.empty(len(L), np.int64)
+    n = 0
+    cl = np.cos(lat) * EARTH_R
+    for i in L:
+        far = reach[cls[i]] + room
+        if abs(nd[1][i] - lat) * EARTH_R <= far and abs(nd[2][i] - lon) * cl <= far:
+            keep[n] = i
+            n += 1
+    return keep[:n]
+
+
 @njit(cache=True, parallel=True)
 def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs, grid_m):  # fmt: skip # noqa: E501
     """Polish starting points (start, lat, lon). Rows out: ln score, silence, lat, lon, start, cov (6), then nodes."""
@@ -571,11 +585,12 @@ def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, 
     out = np.full((len(rows), 11 + m), -np.inf)
     for q in prange(len(rows)):
         s, lat, lon = rows[q]
-        L = legs[near[q, 0] : near[q, 1]]
+        # Only planes that can matter to any place this row can move to: 3 times 6 steps of up to 600 m.
+        L = _nearby(lat, lon, legs[near[q, 0] : near[q, 1]], nd, cls, reach, 12000.0)
         args = (L, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs)
         best = -np.inf
+        total, silent, who = judge(lat, lon, s, *args)
         for _ in range(3):
-            total, silent, who = judge(lat, lon, s, *args)
             if who.max() < 0:
                 break
             # one plane alone leaves the place free along its track: hold each start to its own cell
@@ -592,7 +607,7 @@ def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, 
             out[q, 0], out[q, 1], out[q, 2], out[q, 3], out[q, 4] = t2, q2, la, lo, st
             out[q, 5:11] = np.array([cov[0, 0], cov[0, 1], cov[1, 1], cov[0, 2], cov[1, 2], cov[2, 2]])
             out[q, 11:] = w2
-            lat, lon, s = la, lo, st
+            lat, lon, s, total, silent, who = la, lo, st, t2, q2, w2
     return out
 
 

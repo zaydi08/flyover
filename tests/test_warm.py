@@ -18,6 +18,10 @@ def test_the_made_up_search_finds_its_listener(monkeypatch):
     assert sum(c["matched"] for c in result["evidence"]) == 3
 
 
+def test_the_made_up_sound_has_a_plane_every_finder_can_follow():
+    assert warm.compile_listening() >= 2
+
+
 def test_it_compiles_all_that_a_real_search_needs(tmp_path):
     env = {**os.environ, "FLYOVER_HOME": str(DATA), "NUMBA_CACHE_DIR": str(tmp_path)}
     run = lambda code: subprocess.run([sys.executable, "-c", code], env=env, check=True)  # noqa: E731
@@ -30,6 +34,7 @@ def test_it_compiles_all_that_a_real_search_needs(tmp_path):
         f"s = json.load(open({saved!r}))\n"
         "if __name__ == '__main__': api.locate(s['request'], s['flyovers'], lambda *_: None, True)"
     )
+    run("from flyover import warm\nwarm.compile_listening()")
     assert {p.name for p in tmp_path.rglob("*.nbc")} == before
 
 

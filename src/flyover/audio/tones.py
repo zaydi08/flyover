@@ -15,7 +15,7 @@ from scipy.ndimage import uniform_filter1d
 from scipy.optimize import minimize
 
 from ..physics import straight_flyby
-from .spectrogram import stft_power
+from .spectrogram import add, stft_power
 from .trace import Curve
 
 STEP_S = 0.5
@@ -96,14 +96,14 @@ def _scan(z, shift, weight):
                 row, k = c + j - half, shift[s, j]
                 if row < 0 or row >= nt:
                     continue
-                for f in range(max(0, -k), min(nf, nf - k)):
-                    total[f] += g * z[row, f + k]
-                    norm[f] += g * g
+                a, b = max(0, -k), min(nf, nf - k)
+                add(total[a:b], z[row, a + k : b + k], g)
+                norm[a:b] += g * g
             for f in range(nf):
                 if norm[f] > COVER * full:
-                    a = total[f] / np.sqrt(norm[f])
-                    if a > best[c, f]:
-                        best[c, f] = a
+                    level = total[f] / np.sqrt(norm[f])
+                    if level > best[c, f]:
+                        best[c, f] = level
                         which[c, f] = s
     return best, which
 
