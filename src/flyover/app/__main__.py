@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+from .. import warm
 from .bridge import EXTENSIONS, WEB, Bridge
 
 mimetypes.add_type("text/javascript", ".mjs")  # some Windows registries lack it
@@ -69,6 +70,8 @@ def run_app(smoke=False, smoke_file=None):
         window.destroy()
 
     window.events.loaded += on_loaded
+    if not smoke:
+        warm.start()
     webview.start(check if smoke else None)
     if smoke:
         print(json.dumps(outcome))

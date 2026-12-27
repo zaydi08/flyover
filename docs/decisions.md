@@ -74,6 +74,17 @@
   later at another place. Shuffled times can't catch that. Tuning recording 21764717 does this at ± 5 minutes over the
   whole US. Next idea: refuse when another clock shift at another place keeps a fair share of the probability.
 - **Tuning and test are split by site**, in a list fixed before any search result. The search was tuned on 14 sites.
+- **Speed without shortcuts.** What a plane says about a pass doesn't depend on when the pass was heard, so the
+  shuffled copies share that work. A cell is skipped when the most it could score, all gains minus the least cost of
+  silence, can't reach the cells already kept. That never drops a cell that would have counted. On a 4-core Linux machine,
+  one real recording with 22 passes and 20 shuffles went from 154 to 21 s (whole US, ± 30 minutes), 77 to 6 s (50 km,
+  ± 2 hours) and 4.5 to 2.5 s (50 km, ± 5 minutes). Not timed on a Mac.
+- **Ties go to the earlier start.** Two passes score the same whichever of them the start time is lined up with, and
+  rounding used to pick one. With that rule added to the old code, old and new gave identical numbers in 28 searches on
+  14 building recordings. Against the old code as it was, all 28 kept their verdict and best place; the largest change in
+  a shuffled score was 0.76, and in the chance of luck 0.016.
+- **Compiled ahead.** The first search on a machine spends about 20 s compiling. The app now does that in the background
+  when it starts (`warm.py`), once per build.
 
 ## M0 rules, fixed before the test run
 

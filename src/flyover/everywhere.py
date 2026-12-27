@@ -219,74 +219,116 @@ def p_hear(d, k, gain, pmax, mid):
 
 
 @njit(cache=True)
-def _fit(e, j, start, obs, info, ln, sound, match, k, soft):
-    """ln evidence that pass j is this entry (arrival, distance, speed), without the chance of hearing it."""
-    a, b = e[0] - start - obs[j, 0], np.log(e[1] / e[2]) - obs[j, 1]
-    v = np.log(e[2]) - obs[j, 2]
+def _fit(late, ln_tau, ln_v, j, obs, info, ln, sound, match, k, soft):
+    """ln evidence that pass j is a plane heard `late` seconds after it, without the chance of hearing that plane."""
+    b, v = ln_tau - obs[j, 1], ln_v - obs[j, 2]
     w = info[j]
-    q = w[0, 0] * a * a + w[1, 1] * b * b + 2 * w[0, 1] * a * b
+    q = w[0, 0] * late * late + w[1, 1] * b * b + 2 * w[0, 1] * late * b
     if w[2, 2] > 0:
-        q += w[2, 2] * v * v + 2 * v * (w[0, 2] * a + w[1, 2] * b)
+        q += w[2, 2] * v * v + 2 * v * (w[0, 2] * late + w[1, 2] * b)
     return ln[j] + match[sound[j], k] - 0.5 * q / soft
 
 
 @njit(cache=True)
-def _cell(E, cls, obs, info, ln, sound, match, hear, t0, t1, length, gain, grid_m, quiet, best_s):
-    """Best start time of one cell. E: entries (arrival, distance, speed) sorted by arrival."""
+def _pairs(E, cls, obs, info, ln, sound, match, hear, gain, grid_m, quiet):
+    """What one cell's entries (arrival, distance, speed) say about each pass if the start time lines the two up.
+
+    This doesn't depend on when the passes were heard, so all the shuffled copies share it. Returns the running
+    total of the cost of silence, then entry, pass and gain of each pair worth having, and the most they can add up to.
+    """
     n, m = len(E), len(obs)
     pmax, mid = hear
-    # running total of the cost of silence
     miss = np.empty(n + 1)
     miss[0] = 0.0
-    lp = np.empty(n)
+    entry, heard, gains = np.empty(n * m, np.int64), np.empty(n * m, np.int64), np.empty(n * m)
+    best = np.zeros(m)
+    q = 0
     for i in range(n):
         p = p_hear(E[i, 1], cls[i], gain, pmax, mid)
-        lp[i] = np.log(p) - quiet * np.log(1 - p)
-        miss[i + 1] = miss[i] + quiet * np.log(1 - p)
-    # every start time at which some pass would line up with some plane
-    cap = 256
-    S, G, J = np.empty(cap), np.empty(cap), np.empty(cap, np.int64)
+        silent = quiet * np.log(1 - p)
+        miss[i + 1] = miss[i] + silent
+        lp, ln_tau, ln_v = np.log(p) - silent, np.log(E[i, 1] / E[i, 2]), np.log(E[i, 2])
+        blur = (0.35 * grid_m / E[i, 1]) ** 2
+        for j in range(m):
+            soft = 1 + blur * info[j, 1, 1]
+            g = _fit(0.0, ln_tau, ln_v, j, obs, info, ln, sound, match, cls[i], soft) + lp
+            if g >= 0.3:
+                entry[q], heard[q], gains[q] = i, j, g
+                best[j] = max(best[j], g)
+                q += 1
+    return miss, entry[:q], heard[:q], gains[:q], best.sum()
+
+
+@njit(cache=True)
+def _least_silence(arrival, miss, t0, t1, length, wide):
+    """For each two neighbouring steps of start time, the cost of silence that any start in them has at least."""
+    out = np.empty(int((t1 - t0) / wide) + 2)
+    a = b = 0
+    for i in range(len(out)):  # step 0 lies before t0
+        first, last = t0 + (i - 1) * wide, t0 + (i + 1) * wide
+        while a < len(arrival) and arrival[a] < last + 5:
+            a += 1
+        while b < len(arrival) and arrival[b] < first + length - 5:
+            b += 1
+        out[i] = miss[max(a, b)] - miss[a]
+    return out
+
+
+@njit(cache=True)
+def _cell(arrival, miss, least, entry, heard, gains, tca, t0, t1, length, tol, need, best_s):
+    """Best score over the start times of one cell, or -inf if none beats `need`."""
+    wide = 6 * tol
+    # Every start time at which some pass would line up with some plane, and the gains there, added up in steps
+    # as wide as the stretch that is looked at together. Two neighbouring steps hold any such stretch.
+    start, step = np.empty(len(entry)), np.zeros(len(entry), np.int64)
+    sums = np.zeros(len(least) + 1)
+    for r in range(len(entry)):
+        s = arrival[entry[r]] - tca[heard[r]]
+        if t0 <= s <= t1:
+            start[r], step[r] = s, int((s - t0) / wide) + 1
+            sums[step[r]] += gains[r]
+    open_ = np.zeros(len(sums), np.bool_)
+    some = False
+    for a in range(len(least)):
+        if sums[a] + sums[a + 1] + least[a] + 1e-6 >= need:
+            open_[a] = open_[a + 1] = some = True
+    if not some:
+        return -np.inf
+    use = np.empty(len(entry), np.int64)
     q = 0
-    lo = 0
-    for j in range(m):
-        for i in range(n):
-            s = E[i, 0] - obs[j, 0]
-            if s < t0 or s > t1:
-                continue
-            soft = 1 + (0.35 * grid_m / E[i, 1]) ** 2 * info[j, 1, 1]
-            g = _fit(E[i], j, s, obs, info, ln, sound, match, cls[i], soft) + lp[i]
-            if g < 0.3:
-                continue
-            if q == cap:
-                cap *= 2
-                S, G, J = np.append(S, np.empty(q)), np.append(G, np.empty(q)), np.append(J, np.empty(q, np.int64))
-            S[q], G[q], J[q] = s, g, j
+    for r in range(len(entry)):
+        if step[r] and open_[step[r]]:
+            use[q] = r
             q += 1
     if q == 0:
         return -np.inf
-    o = np.argsort(S[:q])
+    use = use[:q][np.argsort(start[use[:q]])]
     top = -np.inf
-    tol = 2.0 + 0.35 * grid_m * (1 / 90.0 + 1 / C)
-    each = np.zeros(m)
-    lo = 0
+    each = np.zeros(len(tca))
+    lo = hi = 0
+    most = 0.0  # all the gains between lo and hi: no start time in between can score more
     for a in range(q):
-        s = S[o[a]]
-        while S[o[lo]] < s - 3 * tol:
+        s = start[use[a]]
+        while hi < q and start[use[hi]] <= s + 3 * tol:
+            most += gains[use[hi]]
+            hi += 1
+        while start[use[lo]] < s - 3 * tol:
+            most -= gains[use[lo]]
             lo += 1
+        if most + 1e-6 < max(top, need):
+            continue
         each[:] = 0
-        b = lo
-        while b < q and S[o[b]] <= s + 3 * tol:
-            r = o[b]
-            g = G[r] - 0.5 * ((S[r] - s) / tol) ** 2
-            if g > each[J[r]]:
-                each[J[r]] = g
-            b += 1
+        for b in range(lo, hi):
+            r = use[b]
+            g = gains[r] - 0.5 * ((start[r] - s) / tol) ** 2
+            if g > each[heard[r]]:
+                each[heard[r]] = g
         tot = each.sum()
         if tot <= top:
             continue
-        i0, i1 = np.searchsorted(E[:, 0], s + 5), np.searchsorted(E[:, 0], s + length - 5)
+        i0, i1 = np.searchsorted(arrival, s + 5), np.searchsorted(arrival, s + length - 5)
         tot += miss[max(i1, i0)] - miss[i0]
-        if tot > top:
+        if tot > top + 1e-9:  # two passes score the same from either side: take the earlier start, not rounding's pick
             top = tot
             best_s[0] = s
     return top
@@ -294,8 +336,12 @@ def _cell(E, cls, obs, info, ln, sound, match, hear, t0, t1, length, gain, grid_
 
 @njit(cache=True, parallel=True)
 def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, sound, match, hear, prior,
-          t0, t1, length, gain, grid_m, quiet, keep, zargs, reach):  # fmt: skip
-    """Best score and start time per cell, for each set of pass times. Keeps the `keep` best cells per tile and set."""
+          t0, t1, length, gain, grid_m, quiet, keep, zargs, reach, floor):  # fmt: skip
+    """Best score and start time per cell. Keeps the `keep` best cells per tile and set.
+
+    sets: copies of the passes that differ only in when each was heard.
+    floor: for each set, a score below which cells are of no use.
+    """
     n_sets = len(sets)
     out = np.full((len(tiles), n_sets, keep, 4), -np.inf)
     for q in prange(len(tiles)):
@@ -315,21 +361,28 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
         a = 0
         for i in L:
             a += _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach[cls[i]], False, E[a:], zargs, ground)
-        E = E[np.argsort(E[:, 0] * 1e7 + (E[:, 1] - t0 + 1e5))]
+        own = np.zeros(ny * nx + 1, np.int64)  # where each cell's entries start in `order`
+        for i in range(total):
+            own[int(E[i, 0]) + 1] += 1
+        own = np.cumsum(own)
+        order, fill = np.empty(total, np.int64), own[:-1].copy()
+        for i in range(total):
+            cell = int(E[i, 0])
+            order[fill[cell]] = i
+            fill[cell] += 1
         best_s = np.zeros(1)
-        a = 0
-        while a < total:
-            b = a
-            while b < total and E[b, 0] == E[a, 0]:
-                b += 1
-            cell = int(E[a, 0])
+        tol = 2.0 + 0.35 * grid_m * (1 / 90.0 + 1 / C)
+        for cell in range(ny * nx):
+            a, b = own[cell], own[cell + 1]
             p = prior[q, cell]
-            if p > -1e300:
+            if b > a and p > -1e300:
+                mine = order[a:b]
+                mine = mine[np.argsort(E[mine, 1])]
                 k = np.empty(b - a, np.int64)
                 F = np.empty((b - a, 3))
                 who = np.empty(b - a, np.int64)
                 n = 0
-                for i in range(a, b):  # one pass, even if a weaving or circling plane comes closest several times
+                for i in mine:  # one pass, even if a weaving or circling plane comes closest several times
                     w = track[int(E[i, 4])]
                     same = -1
                     for h in range(n - 1, -1, -1):
@@ -343,12 +396,18 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
                         n += 1
                     elif E[i, 2] < F[same, 1]:
                         F[same, 1:3] = E[i, 2:4]  # keeps the earlier arrival, so entries stay in order
+                miss, entry, heard, gains, most = _pairs(
+                    F[:n], k[:n], sets[0], info, ln, sound, match, hear, gain, grid_m, quiet
+                )  # fmt: skip
+                arrival = F[:n, 0].copy()
+                least = _least_silence(arrival, miss, t0, t1, length, 6 * tol)
                 for u in range(n_sets):
-                    s = _cell(
-                        F[:n], k[:n], sets[u], info, ln, sound, match, hear, t0, t1, length, gain, grid_m, quiet,
-                        best_s,
-                    )  # fmt: skip
-                    s += p
+                    need = max(out[q, u, keep - 1, 0], floor[u]) - p
+                    if most == 0 or most + 1e-6 < need:  # can't reach the best cells already found
+                        continue
+                    s = p + _cell(
+                        arrival, miss, least, entry, heard, gains, sets[u, :, 0], t0, t1, length, tol, need, best_s
+                    )
                     if s > out[q, u, keep - 1, 0]:
                         w = keep - 1
                         while w > 0 and out[q, u, w - 1, 0] < s:
@@ -357,7 +416,6 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
                         out[q, u, w, 0], out[q, u, w, 1] = s, best_s[0]
                         out[q, u, w, 2] = la0 + (cell // nx + 0.5) * dla
                         out[q, u, w, 3] = lo0 + (cell % nx + 0.5) * dlo
-            a = b
     return out
 
 
@@ -410,8 +468,9 @@ def judge(
         k = cls[int(A[i, 3])]
         r[i] = half[k, min(max(int((A[i, 0] - start) / BIN), 0), half.shape[1] - 1)]
         inside[i] = start + 5 < A[i, 0] < start + length - 5
+        late, ln_tau, ln_v = A[i, 0] - start, np.log(A[i, 1] / A[i, 2]), np.log(A[i, 2])
         for j in range(m):
-            F[j, i] = _fit(A[i], j, start, obs, info, ln, sound, match, k, 1.0)
+            F[j, i] = _fit(late - obs[j, 0], ln_tau, ln_v, j, obs, info, ln, sound, match, k, 1.0)
     totals, silences = np.empty(len(gains)), np.empty(len(gains))
     best = np.full(m, -1)
     for g in range(len(gains)):
@@ -535,9 +594,13 @@ def _assign(tiles, size, legs, nd, cls, reach, margin_lat):
     """For each tile, the stretches that can reach into it, as (first, legs)."""
     n = len(tiles)
     row = np.floor((nd[1][legs] - margin_lat) / size).astype(np.int64)
-    lookup = {}
+    south, north = tiles[:, 0].min() - 2 * size, tiles[:, 0].max() + 3 * size
+    at_row = np.array([int(round((tiles[q, 0] - margin_lat) / size)) for q in range(n)])
+    at_col = np.array([int(round((tiles[q, 1] + 4.0) / size)) for q in range(n)])
+    col0, rows, cols = at_col.min(), at_row.max() + 1, at_col.max() - at_col.min() + 1
+    lookup = np.full((rows, cols), -1)
     for q in range(n):
-        lookup[(int(round((tiles[q, 0] - margin_lat) / size)), int(round((tiles[q, 1] + 4.0) / size)))] = q
+        lookup[at_row[q], at_col[q] - col0] = q
     count = np.zeros(n + 1, np.int64)
     for turn in range(2):
         if turn:
@@ -547,20 +610,23 @@ def _assign(tiles, size, legs, nd, cls, reach, margin_lat):
         for u in range(len(legs)):
             i = legs[u]
             far = (reach[cls[i]] + 300.0) / EARTH_R
+            if not south - far <= nd[1][i] <= north + far:
+                continue
             wide = far / np.cos(nd[1][i])
-            for a in range(int(np.floor((nd[1][i] - far - margin_lat) / size)), row[u] + 3):
+            b0 = max(int(np.floor((nd[2][i] - wide + 4.0) / size)) - col0, 0)
+            b1 = min(int(np.floor((nd[2][i] + wide + 4.0) / size)) - col0, cols - 1)
+            for a in range(max(int(np.floor((nd[1][i] - far - margin_lat) / size)), 0), min(row[u] + 3, rows)):
                 if a * size + margin_lat > nd[1][i] + far:
                     break
-                for b in range(
-                    int(np.floor((nd[2][i] - wide + 4.0) / size)), int(np.floor((nd[2][i] + wide + 4.0) / size)) + 1
-                ):
-                    if (a, b) in lookup:
-                        q = lookup[(a, b)]
-                        if turn:
-                            out[fill[q]] = i
-                            fill[q] += 1
-                        else:
-                            count[q + 1] += 1
+                for b in range(b0, b1 + 1):
+                    q = lookup[a, b]
+                    if q < 0:
+                        continue
+                    if turn:
+                        out[fill[q]] = i
+                        fill[q] += 1
+                    else:
+                        count[q + 1] += 1
     return first, out
 
 
@@ -630,6 +696,9 @@ class Sky:
             size = ny * dla
             first, own = _assign(tiles, size, legs, nd, self.cls, REACH, float(tiles[:, 0].min()))
             top = []
+            most = np.array([polish if u == 0 else max(polish // 5, 50) for u in which])
+            best = [np.empty(0)] * len(which)  # the scores that would be refined if the scan ended here
+            floor = np.full(len(which), -np.inf)
             step = max(len(tiles) // 40, 16)
             for q in range(0, len(tiles), step):
                 if stop and stop():
@@ -638,8 +707,12 @@ class Sky:
                 top.append(
                     sweep(tiles[q : q + step], first[q : q + step + 1], own, dla, dlo, ny, nx, nd_, track_, cls_,
                           sets[which], *model, prior[q : q + step], t0, t1, length, 0.6, grid_m, quiet, keep,
-                          self.terrain.args, REACH)
+                          self.terrain.args, REACH, floor)
                 )  # fmt: skip
+                for i, n_best in enumerate(most):
+                    best[i] = np.sort(np.r_[best[i], top[-1][:, i, :, 0].ravel()])[-n_best:]
+                    if len(best[i]) == n_best:
+                        floor[i] = best[i][0]
                 if tick:
                     tick(min(1, (q + step) / len(tiles)))
             top = np.concatenate(top)
@@ -647,7 +720,7 @@ class Sky:
             out = []
             for i, u in enumerate(which):
                 t = top[:, i].reshape(-1, 4)
-                o = np.argsort(-t[:, 0])[: polish if u == 0 else max(polish // 5, 50)]
+                o = np.argsort(-t[:, 0])[: most[i]]
                 o = o[np.isfinite(t[o, 0])]
                 reach = np.c_[first[tile[o]], first[tile[o] + 1]]
                 nd_, track_, cls_, _, *model = common
@@ -689,14 +762,19 @@ class Sky:
             tiles = tiles[np.any([distance(mid[:, 0], mid[:, 1], *x) < ZOOM + size * EARTH_R for x in near], 0)]
         # square tiles in degrees, so cells get narrower to the north; keep them near grid_m by using fewer
         r = (np.arange(cells) + 0.5) * dla
-        lat = tiles[:, 0, None, None] + r[None, :, None]
         nx = max(int(round(cells * np.cos(np.median(tiles[:, 0])))), 4) if len(tiles) else cells
         dlo = size / nx
-        lon = tiles[:, 1, None, None] + ((np.arange(nx) + 0.5) * dlo)[None, None, :]
-        lat, lon = np.broadcast_to(lat, (len(tiles), cells, nx)), np.broadcast_to(lon, (len(tiles), cells, nx))
-        prior = where.ln(lat, lon).reshape(len(tiles), cells * nx)
-        on = np.isfinite(prior).any(1)
-        return tiles[on], prior[on], dla, dlo, cells, nx
+        kept, prior = [np.empty((0, 2))], [np.empty((0, cells * nx))]
+        for a in range(0, len(tiles), 1000):  # a part at a time, so memory stays small for the whole country
+            part = tiles[a : a + 1000]
+            shape = (len(part), cells, nx)
+            lat = np.broadcast_to(part[:, 0, None, None] + r[None, :, None], shape)
+            lon = np.broadcast_to(part[:, 1, None, None] + ((np.arange(nx) + 0.5) * dlo)[None, None, :], shape)
+            ln = where.ln(lat, lon).reshape(len(part), cells * nx)
+            on = np.isfinite(ln).any(1)
+            kept.append(part[on])
+            prior.append(ln[on])
+        return np.concatenate(kept), np.concatenate(prior), dla, dlo, cells, nx
 
     def _sum_up(self, rows, when, where):
         """Hypotheses to spots with probabilities."""
