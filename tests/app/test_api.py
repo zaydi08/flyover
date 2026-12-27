@@ -225,6 +225,7 @@ def test_a_ready_made_day_is_preferred_and_a_damaged_one_is_not_kept(monkeypatch
     monkeypatch.setattr(flights, "_size", lambda url: len(content))
     monkeypatch.setattr(flights, "_open", lambda url, start=0: Body(content, 200))
     assert list(flights.source(day)) == [flights.READY.format(day=day)]
+    flights._sizes[day] = {"archive": 9}  # found before the ready-made day was published
     flights.fetch(day, lambda share: None)
     assert flights.day_path(day).read_bytes() == content
 

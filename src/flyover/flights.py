@@ -175,6 +175,8 @@ def fetch(day: date, tick):
     out = day_path(day)
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_suffix(".part")
+    if READY.format(day=day) not in _sizes.get(day, {}):
+        _sizes.pop(day, None)  # a small file may have been published since the archive was found
     try:
         files = source(day)
         if not files:
