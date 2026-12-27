@@ -34,13 +34,12 @@ implementation, and colsto is not affiliated with this project. Video: https://w
 | 3 hours | 50 km | 2 of 7 | 0 | 5 | 0 of 14 |
 | 3 hours | contiguous US | 2 of 7 | 0 | 5 | 0 of 7 |
 | 1 hour | 50 km | 1 of 21 | 0 | 20 | 0 of 42 |
-| 1 hour | contiguous US | 0 of 20 | 0 | 20 | 0 of 20 |
+| 1 hour | contiguous US | 0 of 21 | 0 | 21 | 0 of 21 |
 
 Start time known to ± 2.5 minutes. "Wrong day" is the same sound with flights from another day. Details and limits:
 [results/real/README.md](results/real/README.md).
 
-### Version 3
-
+### Version 3, the search before it
 
 One-hour public recordings at known places (Eclipse Soundscapes on Zenodo, April 2024). The
 planes were found in the sound automatically. "Right" means the true place lies inside the radius Flyover stated, or
@@ -56,13 +55,13 @@ within 1 km.
 
 - **Tuning recordings look much better than the test, so don't expect their numbers.** Their sites were also used to
   build the detector, and they have more clear engine tones: 11 of 14 have four or more, against 5 of the 19 kept aside.
-- **Whole-US answers aren't trusted yet.** The only one named in the test was wrong, 3,694 km off. The app shows such
-  places as possible, not confirmed.
+- **Whole-US answers aren't trusted yet.** The only one version 3 named was wrong, 3,694 km off. The newer search got both
+  of its whole-US answers right, but two are few, so the app still shows such places as possible, not confirmed.
 - **Silence helps, on the tuning recordings only.** Counting planes that should have been heard but weren't gave 9 right
   and 0 wrong. Without it: 8 right and 1 wrong.
 - All rows, errors and radii: [results/real/table.md](results/real/table.md).
 
-What helps most: a long recording (an hour is good), outdoors in a quiet place near an airport, an area, and an exact
+What helps most: a long recording (three hours did better than one), outdoors in a quiet place near an airport, an area, and an exact
 start time.
 
 ## Simulated results for the first search (M0)
@@ -118,18 +117,22 @@ pip install -e ".[dev,data]"
 make test
 ```
 
-Python handles audio, fitting and evaluation. The search is compiled with Numba for now and moves to C++ in
-M3. Flight data lives outside the repository; see `make data`.
+Python handles audio, fitting and evaluation. The search is compiled with Numba.
+Flight data lives outside the repository; see `make data`.
 
 | Path | What it is |
 |---|---|
 | `src/flyover/physics.py` | What a listener hears, and the flyover fit |
 | `src/flyover/ingest.py`, `tracks.py` | adsb.lol daily archive to Parquet, and tracks on a 5 s step |
 | `src/flyover/everywhere.py` | The search: what every place would have heard, and the check against luck |
+| `src/flyover/exact.py` | The check of the best places against the sound |
+| `src/flyover/audio/` | Reading sound, finding and measuring flyovers, finding cuts |
+| `src/flyover/api.py`, `app/` | The desktop app and what it calls |
 | `src/flyover/search.py`, `score.py`, `locate.py`, `patches.py` | The first search, for propeller planes only |
 | `src/flyover/places.py`, `terrain.py` | Time and place hints, ground elevation |
 | `src/flyover/sim.py`, `experiments/` | Simulated recordings and the milestone experiments |
-| `docs/decisions.md` | Assumptions and tradeoffs |
+| `results/` | Every published result, simulated and real kept apart |
+| `docs/` | Assumptions and tradeoffs, for the search, the audio and the app |
 
 ## Related work
 
