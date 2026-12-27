@@ -12,14 +12,17 @@ import numpy as np
 from numba import njit, prange
 
 from .everywhere import passing
-from .settle import ROWS, _closest, _curve, _far, _paths, _sound, _stretch
+from .audio.together import LOG_STEP, REACH_S, REACH_TAU, STEP_S
+from .settle import CRUISE, ROWS, _closest, _curve, _far, _paths, _sound, _stretch
 from .terrain import elevation
 from .tracks import EARTH_R
 
 C = 340.0
-OTHER = 48  # moments that each curve is compared with
-APART_S = 45.0  # s, how far from the real moment the nearest of them is
+OTHER = 200  # moments of the recording that say what is collected by chance
+FAR = np.geomspace(300.0, 12000.0, 14)  # m and m/s: passes for which that is worked out
+FAST = np.array([45.0, 70.0, 105.0, 150.0, 215.0])
 MOST = 60  # planes per place
+ORDERS, SAME_ROWS = 40, 20  # orders tried, and moves in half seconds that count as the same
 PIECE_S = 150.0  # s, how finely quiet stretches are cut up
 REACH = 12000.0  # m
 # What share of planes is louder than chance, close by, and how far away that has halved: jets and all others. From the
@@ -31,23 +34,52 @@ TAIL = 0.25  # share of the comparison taken as the tail that is drawn on beyond
 
 
 @njit(cache=True)
-def _above(sound, other):
-    """ln of the chance that the comparison curves are this loud, following their tail beyond the loudest one."""
-    x = np.sort(other)
+def _above(sound, x):
+    """ln of the chance of this much sound. x: what the curve collects at other moments, sorted. Its tail is drawn on."""
     n = len(x)
     k = int(n * (1 - TAIL))
-    edge = x[k]
-    if sound <= edge:
-        return np.log(((x >= sound).sum() + 0.5) / (n + 0.5))
-    scale = max((x[k:] - edge).mean(), 5.0)
-    return np.log(TAIL) - (sound - edge) / scale
+    if sound <= x[k]:
+        return np.log((n - np.searchsorted(x, sound) + 0.5) / (n + 0.5))
+    return np.log(TAIL) - (sound - x[k]) / max((x[k:] - x[k]).mean(), 5.0)
+
+
+@njit(cache=True)
+def _best(z, r0, count, shift, gain, tau):
+    """Sound along a curve. Close planes change pitch fast, so half a second to either side is tried as well."""
+    last = z.shape[1] - 1
+    top = _sound(z, r0, count, shift, gain, 0, last)
+    if tau < 25:
+        top = max(top, _sound(z, r0 - 1, count, shift, gain, 0, last), _sound(z, r0 + 1, count, shift, gain, 0, last))
+    return top
 
 
 @njit(cache=True, parallel=True)
-def _listen(z, first, path, zargs, places, who, length):
+def by_chance(z):
+    """What straight passes of each distance in FAR and speed in FAST collect at moments all over the recording."""
+    out = np.zeros((len(FAR), len(FAST), OTHER))
+    for q in prange(len(FAR) * len(FAST)):
+        a, b = q // len(FAST), q % len(FAST)
+        far, v = FAR[a], FAST[b]
+        side = min(REACH_TAU * max(far / CRUISE, 3.0), REACH_S)
+        count = min(int(2 * side / STEP_S), ROWS, len(z) - 2)
+        shift, gain = np.empty(ROWS), np.empty(ROWS)
+        for i in range(count):  # sound sent at time e is heard at t
+            t = (i - count / 2) * STEP_S + far / C
+            m = v / C
+            e = (t - np.sqrt(t * t - (1 - m * m) * (t * t - (far / C) ** 2))) / (1 - m * m)
+            r = np.hypot(far, v * e)
+            shift[i], gain[i] = -np.log(1 + v * v * e / r / C) / LOG_STEP, far / r
+        for i in range(OTHER):
+            r0 = 1 + int((i + 0.5) / OTHER * max(len(z) - count - 2, 0))
+            out[a, b, i] = _best(z, r0, count, shift, gain, far / v) if count >= 8 else 0.0
+        out[a, b] = np.sort(out[a, b])
+    return out
+
+
+@njit(cache=True, parallel=True)
+def _listen(z, first, path, zargs, places, who, chance):
     n, m = who.shape
     out = np.full((n, m, 5), np.nan)
-    last = z.shape[1] - 1
     for q in prange(n):
         lat, lon, start = places[q]
         ground = elevation(np.degrees(lat), np.degrees(lon), *zargs)
@@ -62,25 +94,16 @@ def _listen(z, first, path, zargs, places, who, length):
             if k < 0:
                 continue
             far = _far(line, k, 0.0, 0.0)
-            at = line[0][k] + far / C - start
             r0, count = _curve(line, start, 0.0, 0.0, shift, gain)
             if count < 8 or r0 < 0 or r0 + count > len(z):
                 continue
-            here = max([_sound(z, r0 + d, count, shift, gain, 0, last) for d in (-1, 0, 1)])
-            room = len(z) - count - 2
-            other = np.empty(OTHER)
-            got = 0
-            for i in range(OTHER):
-                r = 1 + int((i + 0.5) / OTHER * room)
-                if abs(r - r0) * 0.5 < APART_S:
-                    continue
-                other[got] = max([_sound(z, r + d, count, shift, gain, 0, last) for d in (-1, 0, 1)])
-                got += 1
-            if got < OTHER // 3:
-                continue
-            out[q, j, 0], out[q, j, 1] = at, far
+            v = np.sqrt((line[1][k + 1] - line[1][k - 1]) ** 2 + (line[2][k + 1] - line[2][k - 1]) ** 2)
+            v = max(v / (line[0][k + 1] - line[0][k - 1]), 20.0)
+            here = _best(z, r0, count, shift, gain, far / v)
+            a, b = np.abs(np.log(FAR / far)).argmin(), np.abs(np.log(FAST / v)).argmin()
+            out[q, j, 0], out[q, j, 1] = line[0][k] + far / C - start, far
             out[q, j, 2], out[q, j, 3] = line[3][k], here
-            out[q, j, 4] = _above(here, other[:got])
+            out[q, j, 4] = _above(here, chance[a, b])
     return out
 
 
@@ -104,8 +127,8 @@ def _near(places, nodes, legs, reach, length):
     return np.array(first), np.concatenate(own) if own else np.empty(0, np.int64)
 
 
-def listen(z, nodes, cls, legs, zargs, places, length):
-    """What is heard of every plane around each place (lat, lon, start).
+def listen(z, chance, nodes, cls, legs, zargs, places, length):
+    """What is heard of every plane around each place (lat, lon, start). chance: by_chance() of this recording.
 
     Returns who (n, MOST), the node of each plane's closest point or -1, and heard (n, MOST, 5): when it is closest,
     how far and how high it is then, the sound along its curve, and ln of the chance of that much sound.
@@ -116,7 +139,7 @@ def listen(z, nodes, cls, legs, zargs, places, length):
     who = passing(places, first, own, nd, nodes.track, cls, np.full(4, REACH), float(length), zargs, MOST)
     n = nodes
     first, path = _paths(who, n.t, n.lat, n.lon, n.z, n.vx, n.vy, n.vz, np.asarray(n.track))
-    return who, _listen(np.ascontiguousarray(z, np.int8), first, path, zargs, places, who, float(length))
+    return who, _listen(np.ascontiguousarray(z, np.int8), first, path, zargs, places, who, chance)
 
 
 def evidence(who, heard, cls, matched):
@@ -160,7 +183,15 @@ def rearrange(times, side, length, rng):
         cuts += [end + (length - end) * (k + 1) / pieces for k in range(pieces)]
     edge = np.unique(np.clip(np.round(np.array(cuts) * 2).astype(np.int64), 0, rows))
     parts = [np.arange(x, y) for x, y in zip(edge[:-1], edge[1:], strict=True)]
-    order = np.concatenate([parts[k] for k in rng.permutation(len(parts))]) if parts else np.arange(rows)
+    # A piece that stays where it was, or two that move together, still fit the true place. Of some random orders, take
+    # the one with the least of that.
+    order, least = np.arange(rows), np.inf
+    for _ in range(ORDERS if len(parts) > 1 else 0):
+        new = np.concatenate([parts[k] for k in rng.permutation(len(parts))])
+        moved = np.bincount((np.arange(rows) - new + rows) // SAME_ROWS)
+        together = np.max(moved + np.r_[moved[1:], 0])
+        if together < least:
+            order, least = new, together
     back = np.empty(rows, np.int64)
     back[order] = np.arange(len(order))
     at = np.clip((times * 2).astype(np.int64), 0, rows - 1)

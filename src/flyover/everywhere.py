@@ -56,7 +56,7 @@ MAX_LUCK, MIN_PLANES, MAX_RADIUS = 0.01, 3, 10e3
 # Once the sound itself was checked against the planes' exact paths, two planes are enough if the score is high. In
 # clips and whole hours of the tuning recordings, no wrong day scored over 4.1 and one near miss, 6.5 km off with two
 # planes, scored 8.2 but failed on luck.
-CHECKED_SCORE = {2: 6.0, 3: 5.0}  # planes matched: score needed
+CHECKED_SCORE = {1: 9.0, 2: 7.0, 3: 6.0}  # planes matched: score needed
 FINE_GRID, ZOOM, ZOOM_PLACES = 400.0, 8e3, 3  # m, m around each, places looked at again after a coarse search
 SCATTER = 389  # a prime above any tile's cells per side: steps through all cells in a scattered order
 BOX_D, BOX_V, LN_V0, BOXES_V = 50.0, 0.05, 2.2, 90  # table of _possible(): m, ln(m/s), first ln(m/s), how many
@@ -921,12 +921,16 @@ class Sky:
             wide = np.full(4, listen.REACH)
             near = _legs(n.t, n.lat, n.lon, n.z, n.track, self.cls, wide, self.floor)
             near = near[use[near]]
+            chance_ = listen.by_chance(np.ascontiguousarray(tones, np.int8))  # the copies hold the same sound
             for u in range(len(sets)):
-                self._listen(rows[u], sounds[u], near, length, when, where, LISTEN if u == 0 else LISTEN // 3)
+                self._listen(rows[u], sounds[u], chance_, near, length, when, where, LISTEN if u == 0 else LISTEN // 3)
         out = [self._sum_up(r, when, where) for r in rows]
         if progress:
             progress(1.0)
-        return Found(out[0][0], out[0][1], [x[1] for x in out[1:]], out[0][2])
+        found = Found(out[0][0], out[0][1], [x[1] for x in out[1:]], out[0][2])
+        if tones is not None:
+            found.checked = found.score
+        return found
 
     def _cells(self, where, grid_m, near):
         """Tiles of 32 by up to 32 cells that hold any allowed place, and ln prior of each cell."""
@@ -964,7 +968,7 @@ class Sky:
         v += 1.5 * np.log(2 * np.pi) + 0.5 * np.linalg.slogdet(cov)[1]
         return v, cov
 
-    def _listen(self, rows, tones, legs, length, when, where, most):
+    def _listen(self, rows, tones, by_chance, legs, length, when, where, most):
         """Replace the cost of silence of the best places by what is heard of the planes around them, in place."""
         ok = np.flatnonzero(np.isfinite(rows[:, 0]))
         if not len(ok):
@@ -976,7 +980,7 @@ class Sky:
         _, first, group = np.unique(key.astype(np.int64), axis=0, return_index=True, return_inverse=True)
         best = np.argsort(first)[:most]
         pick = first[best]
-        who, heard = listen.listen(tones, self.nodes, self.cls, legs, self.terrain.args, r[pick, 2:5], length)
+        who, heard = listen.listen(tones, by_chance, self.nodes, self.cls, legs, self.terrain.args, r[pick, 2:5], length)
         for q, g in enumerate(best):
             same = np.flatnonzero(group.ravel() == g)
             nodes = r[same, 11:].astype(np.int64)
