@@ -8,7 +8,9 @@ likely spots, how confident it is, and which aircraft matched. When the match is
 says "not enough evidence".
 
 **Status: early, and it usually has no answer.** Version 3 searches with airliners as well as propeller planes. In a
-one-time test on 19 real one-hour recordings kept aside, it named a place for one, correctly. See the results below.
+one-time test on 19 real one-hour recordings kept aside, it named a place for one, correctly. The newer search was
+tested once on seven new places, three hours each: it named two, both within 100 m, even with only "somewhere in the
+US" as a hint, and gave no answer for the other five. See the results below.
 
 ## Inspiration
 
@@ -24,6 +26,21 @@ implementation, and colsto is not affiliated with this project. Video: https://w
 - A benchmark on recordings with known locations
 
 ## Does it work? Real recordings
+
+### The newest search, on seven new places
+
+| Sound | Place hint | Named, all right | Wrong | No answer | Named with a wrong day |
+|---|---|---|---|---|---|
+| 3 hours | 50 km | 2 of 7 | 0 | 5 | 0 of 14 |
+| 3 hours | contiguous US | 2 of 7 | 0 | 5 | 0 of 7 |
+| 1 hour | 50 km | 1 of 21 | 0 | 20 | 0 of 42 |
+| 1 hour | contiguous US | 0 of 20 | 0 | 20 | 0 of 20 |
+
+Start time known to ± 2.5 minutes. "Wrong day" is the same sound with flights from another day. Details and limits:
+[results/real/README.md](results/real/README.md).
+
+### Version 3
+
 
 One-hour public recordings at known places (Eclipse Soundscapes on Zenodo, April 2024). The
 planes were found in the sound automatically. "Right" means the true place lies inside the radius Flyover stated, or
@@ -89,7 +106,9 @@ or link several recordings to one person.
    how far away it was and how fast it flew.
 3. For every place and start time, all heard planes are compared with those marks together. A heard plane may be missing
    from the flight data. A plane that should have been heard but wasn't counts against the place.
-4. The same sounds are moved to random times and searched again, 20 times. If luck does nearly as well as the real
+4. The best places are checked against the sound itself: the pitch curve that each plane's recorded path would make
+   there is drawn, and the sound along it is added up.
+5. The same sounds are moved to random times and searched again, 20 times. If luck does nearly as well as the real
    recording, the answer is "not enough evidence".
 
 ## For developers

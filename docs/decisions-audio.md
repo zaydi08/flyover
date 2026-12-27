@@ -40,6 +40,10 @@ a skip in mains hum, and a sudden change of picture. Two at the same moment, or 
 - **Tuned on real street recordings.** The first version, tuned on simulated sound, gave 81 false cuts in 6 real hours.
   Most came from the mains hum check: a real grid's frequency drifts, which turns the wave smoothly. The check now
   needs a sudden turn at steady loudness. The background check now needs an 8 dB change instead of 6.5.
+- **A steady tone near a mains pitch isn't always mains.** In an unedited-looking video from Washington, DC, a tone at 240.38 Hz
+  skipped, and the reported cut made the app drop a real helicopter. Mains holds its pitch closer than that, so tones
+  more than 0.07 Hz off (per 50 or 60 Hz) no longer count. With that, 14 unedited hours still gave no false hum cut, and
+  the same 10 of 168 artificial cuts set off the hum check as before.
 - **Most cuts are missed.** Quiet joins within one place look like ordinary sound. The user's answer to "is this
   recording unedited?" matters more than this check.
 
@@ -297,3 +301,30 @@ One hour of real sound, from opening the file to all finds traced, took 63 s and
 machine; the jet picture went from 10 to 2.7 s. The noise level is measured on many tiles at once, Fourier transforms
 use every core, and the signs of a cut are looked for side by side. Rounding differs, so pictures change by one shade in
 under 0.01% of pixels and traced pitches by less than 0.0001 Hz. The 17 finds and the cuts in that hour stayed the same.
+
+## All of a plane's tones together (after version 3)
+
+Version 3's search named a place for 1 of 19 held-out recordings, mostly for lack of planes with a clear tone. On the building
+recordings about half of the tracked planes that were missed did leave tones, but too faint, too low or too few to trust one at a
+time. `audio/together.py` scores each possible pass by adding up every tone from 60 to 5,400 Hz that follows it.
+
+Real sound, the same 14 building sites (one hour each), matched to adsb.lol tracks on time, speed and distance / speed with one clock
+offset fitted per site. The settings were chosen while looking at these, so expect new places to do worse.
+
+| | Finds | Matched | By luck, mean (most in 60) |
+|---|---|---|---|
+| Single engine tones, version 3, from 9 up | 50 | 29 | 7.6 |
+| All tones together, from 8 up ("possible") | 80 | 39 | 10.4 (15) |
+| All tones together, from 12 up ("likely") | 45 | 30 | 6.8 (10) |
+
+- **Chance finds.** An aircraft only falls in pitch. The same recordings played backwards gave 5 finds from 8 up and 1 from 12 up. So
+  most unmatched finds are real things passing: aircraft that adsb.lol doesn't have, or fast road traffic.
+- **Streets.** All 22 finds on three Adelaide streets came during labelled aircraft, and covered 22 of the 33 labelled there. Two
+  hours of a Barcelona street gave none.
+- **Three things are thrown out:** passes slower than 50 m/s, mostly road traffic; tones that a straight slide of up to 0.4% a second
+  explains, such as an engine slowing down; and tones that climb again just after, which are a jet's ground echo.
+- **It adds to the single-tone finders and doesn't replace them.** A plane with one clear tone is measured more exactly from that tone.
+  Used alone, the new finder placed one recording fewer across the whole US.
+- Against the tracks, one sigma: 12% in speed, 21% in distance / speed and 4.3 s in the closest time.
+- **On seven new sites** it added a second named place out of seven in three hours of sound, and none in single hours:
+  `results/real/README.md`.

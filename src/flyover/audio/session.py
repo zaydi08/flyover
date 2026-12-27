@@ -12,6 +12,7 @@ from . import audible as _audible
 from . import cuts as _cuts
 from . import ripple as _ripple
 from . import spectrogram as _spec
+from . import together as _together
 from . import tones as _tones
 from .extract import AudioError, load
 from .measure import curve_to_event
@@ -119,7 +120,8 @@ class AudioSession:
 
         Warns about cuts inside the box once cuts() has run. It never waits for that, which can take minutes.
         """
-        curve = trace_box(self._low, LOW_RATE, box, self._lines)
+        found = self._together_in(box) if "_together" in self.__dict__ else None
+        curve = found or trace_box(self._low, LOW_RATE, box, self._lines)
         inside = [c.time_s for c in self._cuts or () if box.t0 < c.time_s < box.t1]
         if curve.ok and inside:
             at = ", ".join(f"{t:.1f} s" for t in inside)
@@ -148,10 +150,15 @@ class AudioSession:
             (p.time_s, p.confidence, "propeller", p.boxes[0], p.distance / p.speed)
             for p in find_flyovers(self._low, LOW_RATE, self._lines)
         ]
-        # The same plane can be found several ways. Propeller tones say most, then a jet's, then the ripple.
+        # The same plane can be found several ways. Propeller tones say most, then a jet's, then all its
+        # tones together, then the ripple.
         for p in self._whines:
             if _measures(p.curve) and all(abs(p.time_s - t) > max(tau, 10) for t, _, _, _, tau in found):
                 found.append((p.time_s, p.confidence, "jet", self._whine_box(p), p.tau))
+        for p in self._together:
+            if all(abs(p.time_s - t) > max(min(tau, 25), 10) for t, _, _, _, tau in found):
+                kind = "jet" if p.f0 > JET_HZ else "propeller"
+                found.append((p.time_s, p.confidence, kind, self._whine_box(p), p.tau))
         tones = list(found)
         for p in _ripple.find_ripples(r.samples, r.rate):
             if all(abs(p.time_s - t) > max(1.5 * tau, 20) for t, _, _, _, tau in tones):
@@ -178,7 +185,29 @@ class AudioSession:
     def _whines(self) -> list[_tones.Whine]:
         return _tones.find_whines(self.recording.samples, self.recording.rate)
 
-    def _whine_box(self, p: _tones.Whine) -> Box:
+    @cached_property
+    def _together(self) -> list[_together.Together]:
+        r = self.recording
+        return _together.find_together(r.samples, r.rate, z=self._tone_map)
+
+    @cached_property
+    def _tone_map(self) -> np.ndarray | None:
+        r = self.recording
+        return _together.tone_map(r.samples, r.rate) if _together.can_look(r.samples, r.rate) else None
+
+    def tones(self) -> np.ndarray | None:
+        """How much every pitch stands out, each half second, for checking places against the sound (exact.py)."""
+        return None if self._tone_map is None else _together.pack(self._tone_map)
+
+    def _together_in(self, box: Box) -> Curve | None:
+        """A plane found by all its tones together, if this is the box drawn around it."""
+        for p in self._together:
+            own = self._whine_box(p)
+            if np.allclose([own.t0, own.t1, own.f0, own.f1], [box.t0, box.t1, box.f0, box.f1], rtol=1e-3, atol=0.01):
+                return p.curve
+        return None
+
+    def _whine_box(self, p: _tones.Whine | _together.Together) -> Box:
         c = p.curve
         a, b = max(c.times[0] - 2, 0.0), min(c.times[-1] + 2, self.duration_s)
         return Box(float(a), float(b), float(c.freqs.min() * 0.95), float(c.freqs.max() * 1.05))
@@ -195,6 +224,8 @@ class AudioSession:
         For the ripple only the box's times matter, not its pitches.
         """
         r = self.recording
+        if (found := self._together_in(box)) is not None:
+            return found
         for w in self._whines:
             if box.t0 <= w.time_s <= box.t1 and box.f0 <= w.f0 <= box.f1 and _measures(w.curve):
                 return w.curve

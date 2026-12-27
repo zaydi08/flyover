@@ -296,6 +296,9 @@ class Bridge:
                 if measure:  # how loud a plane had to be, so that silence can count
                     report(0.0, "Measuring what could be heard")
                     request["audible"] = measure()
+                tones = getattr(session, "tones", None)
+                if tones:  # the sound itself, to check the best places against
+                    request["tones"] = tones()
                 job["result"] = finished(engine.locate(request, flyovers, report))
                 job["state"] = "done"
             except InterruptedError:

@@ -490,6 +490,7 @@ def _audible(request, part):
 
 def search(request, heard, part, path, progress=None) -> dict:
     """The search itself, on flights already cut out to ``path``."""
+    from . import exact
     from .everywhere import Found, Sky, verdict
     from .places import TimeHint
     from .terrain import Terrain
@@ -521,17 +522,25 @@ def search(request, heard, part, path, progress=None) -> dict:
                 progress=progress and (lambda x, k=k: progress((k + x) / len(used))),
             )
         )  # fmt: skip
+    if (tones := request.get("tones")) is not None:
+        tones = tones[round(part[0] / exact.STEP_S) : round(part[1] / exact.STEP_S)]
+        for a, i in zip(answers, used, strict=True):
+            exact.check(a, passes, nodes, terrain, tones, (spans[i][1] - spans[i][0]) / 2)
     # Scores are ln(1 + belief against "nothing explains this"), and that 1 is shared by every zone.
     scores = np.array([[a.score, *a.shuffled] for a in answers])
     total = np.log1p(np.expm1(np.minimum(scores, 600)).sum(0))
+    after = np.minimum([a.score if a.checked is None else a.checked for a in answers], 600)
+    whole = float(np.log1p(np.expm1(after).sum()))
     spots, spanned = [], []
-    for a, score, i in zip(answers, scores[:, 0], used, strict=True):
+    for a, score, i in zip(answers, after, used, strict=True):
         for s in a.spots:
-            s.mass *= float(np.exp(min(score, 600) - total[0]))
+            s.mass *= float(np.exp(score - whole))
             spots.append(s)
             spanned.append(spans[i])
     order = sorted(range(len(spots)), key=lambda k: -spots[k].mass)
     found = Found([spots[k] for k in order], float(total[0]), total[1:].tolist())
+    if any(a.checked is not None for a in answers):
+        found.checked = whole
     judged = verdict(found)
 
     lat, lon, share = _blobs(found.spots)
@@ -562,17 +571,17 @@ def _and(words):
 
 
 def _why_not(judged, heard, found):
-    from .everywhere import MAX_LUCK, MIN_PLANES
+    from .everywhere import CHECKED_SCORE, MAX_LUCK, MIN_PLANES
 
-    planes = judged["planes"]
-    if heard < MIN_PLANES:
+    planes, needed = judged["planes"], MIN_PLANES if found.checked is None else min(CHECKED_SCORE)
+    if heard < needed:
         some = "One flyover is" if heard == 1 else "Two flyovers are"
-        return f"{some} not enough: with fewer than {MIN_PLANES} planes, a chance match can't be told from a real one."
+        return f"{some} not enough: with fewer than {needed} planes, a chance match can't be told from a real one."
     if not found.spots or planes == 0:
         return "The planes in the flight data do not explain what was heard."
-    if planes < MIN_PLANES:
-        return f"Only {planes} of the {heard} flyovers match past flights, and it takes at least {MIN_PLANES}."
-    if judged["luck"] >= MAX_LUCK:
+    if planes < needed:
+        return f"Only {planes} of the {heard} flyovers match past flights, and it takes at least {needed}."
+    if judged["luck"] >= MAX_LUCK or (found.checked is not None and found.checked < CHECKED_SCORE[min(planes, 3)]):
         return CHANCE
     return "The planes match, but places too far from each other fit about as well."
 

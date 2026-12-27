@@ -47,7 +47,13 @@ LOW = 0.5  # planes lower in the sky than this (height over distance) are often 
 ONE_PASS = 40.0  # s, closest points of one plane nearer in time than this are one pass
 BIN = 5.0  # s, step of the hearing distance over time
 TIME_SD = 1.0  # s, wind and timing errors on each closest approach
-MAX_LUCK, MIN_PLANES, MAX_RADIUS = 0.01, 3, 10e3  # what a match needs before a place is named
+WIDE_POLISH = 5e-8  # best cells of the coarse grid looked at closely, per m2: 20,000 for California, 200,000 for the US
+# what a match needs before a place is named
+MAX_LUCK, MIN_PLANES, MAX_RADIUS = 0.01, 3, 10e3
+# Once the sound itself was checked against the planes' exact paths, two planes are enough if the score is high. In
+# clips and whole hours of the tuning recordings, no wrong day scored over 4.1 and one near miss, 6.5 km off with two
+# planes, scored 8.2 but failed on luck.
+CHECKED_SCORE = {2: 6.0, 3: 5.0}  # planes matched: score needed
 FINE_GRID, ZOOM, ZOOM_PLACES = 400.0, 8e3, 3  # m, m around each, places looked at again after a coarse search
 FLOOR_SD = 100.0  # m, error of any spot that the model doesn't know about
 TAU_SD = 0.15  # and on ln(distance / speed)
@@ -85,6 +91,7 @@ class Found:
     score: float  # ln of the average score over the hints: how much better than "nothing matches anywhere"
     shuffled: list = field(default_factory=list)
     nothing: float = 1.0  # probability left on "no place explains this"
+    checked: float | None = None  # the score after exact.py compared the best spots with the sound
 
 
 def arrays(passes, length):
@@ -652,7 +659,7 @@ class Sky:
         return np.c_[a.ravel(), b.ravel()]
 
     def find(self, passes, length, when, where, shuffles=0, seed=0, grid_m=None, audible=None, quiet=QUIET, keep=6,
-             polish=1500, progress=None, stop=None):  # fmt: skip
+             polish=None, progress=None, stop=None):  # fmt: skip
         """Score every place `where` allows, for start times `when` allows.
 
         shuffles: also score this many copies of the recording with the passes moved to random times.
@@ -663,6 +670,8 @@ class Sky:
         n = self.nodes
         if grid_m is None:
             grid_m = FINE_GRID if where.area < 2e10 else 1000.0
+        if polish is None:  # the wider the area, the more chance matches come before the right one on the coarse grid
+            polish = int(np.clip(WIDE_POLISH * where.area, 1500, 200_000))
         obs, info, ln, sound = arrays(passes, length)
         half = np.repeat(MID[:, None], max(int(np.ceil(length / BIN)), 1), 1)
         for name, kinds in (("propeller", "PHU"), ("jet", "J")):
@@ -843,8 +852,11 @@ def verdict(found):
         return dict(passed=False, radius=np.inf, luck=1.0, planes=0)
     radius, luck = spread(found), chance(found)
     planes = len({i for i in found.spots[0].tracks if i >= 0})
-    return dict(passed=bool(luck < MAX_LUCK and planes >= MIN_PLANES and radius <= MAX_RADIUS), radius=radius,
-                luck=luck, planes=planes)  # fmt: skip
+    enough = planes >= MIN_PLANES
+    if found.checked is not None:
+        enough = found.checked >= CHECKED_SCORE.get(min(planes, 3), np.inf)
+    return dict(passed=bool(luck < MAX_LUCK and enough and radius <= MAX_RADIUS), radius=radius, luck=luck,
+                planes=planes)  # fmt: skip
 
 
 def scatter(tca, length, rng):

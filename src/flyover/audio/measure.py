@@ -14,6 +14,9 @@ SURE_TONE = {"likely": 0.9, "possible": 0.5, None: 0.7}
 SURE_RIPPLE = {"likely": 0.4, "possible": 0.2, None: 0.2}
 # What a jet's tone gets wrong beyond its own fit, as a covariance of (closest time, ln tau, ln speed). From 34
 # finds matched to tracks on the tuning recordings: 4.8 s, 23% and 16% in all.
+# TONES_ERROR is the same for a plane measured from all its tones together: 4.3 s, 21% and 12% in 39 matches,
+# rounded up because pairs too far apart to match aren't counted.
+TONES_ERROR = np.array([[4.5**2, 0, 0], [0, 0.22**2, 0.5 * 0.22 * 0.15], [0, 0.5 * 0.22 * 0.15, 0.15**2]])
 JET_ERROR = np.array([[3.0**2, 0, 0], [0, 0.17**2, 0.5 * 0.17 * 0.15], [0, 0.5 * 0.17 * 0.15, 0.15**2]])
 
 
@@ -47,6 +50,11 @@ def _is_ripple(curve: Curve) -> bool:
     return fit[0] > 0 and float(np.abs(np.polyval(fit, t) - y).max()) < 1e-6
 
 
+def _from_all_tones(event) -> bool:
+    # That curve is drawn from its formula too (tones.py), so it leaves no scatter. A traced one always does.
+    return float(event.chi2) < 1e-6
+
+
 def _ripple(curve: Curve) -> Ripple:
     # pitch**2 is a parabola in time: p**2 * (1 + ((t - time) / tau)**2)
     middle = curve.times.mean()
@@ -67,9 +75,12 @@ def to_pass(event, kind: str = "propeller", confidence: str | None = None):
         return Pass(event.time_s, TIME_SD, float(np.log(event.tau)), LN_TAU_SD, kind, confidence=sure)
     # The fit's (tca, v, ln d) as (tca, ln tau, ln v).
     turn = np.array([[1, 0, 0], [0, -1 / event.v, 1], [0, 1 / event.v, 0]])
-    cov = turn @ (event.cov if kind == "jet" else straight_pass_error(event)) @ turn.T
-    if kind == "jet":
-        cov = cov + JET_ERROR
+    if _from_all_tones(event):
+        cov = TONES_ERROR
+    else:
+        cov = turn @ (event.cov if kind == "jet" else straight_pass_error(event)) @ turn.T
+        if kind == "jet":
+            cov = cov + JET_ERROR
     sd = np.sqrt(np.diag(cov))
     ln_v = float(np.log(event.v))
     ln_tau = float(np.log(event.d)) - ln_v

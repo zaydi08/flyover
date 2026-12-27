@@ -13,6 +13,7 @@ from flyover.audio.extract import find_gaps, load, probe
 from flyover.audio.measure import curve_to_event, to_pass
 from flyover.audio.ripple import Ripple, find_ripples, measure
 from flyover.audio.synth import Pass, add_jet, add_pass, coloured_noise, noise_density
+from flyover.audio.together import find_together
 from flyover.audio.tones import find_whines
 from flyover.audio.trace import Curve
 
@@ -268,6 +269,15 @@ def test_hum_phase_jump_reveals_a_matched_background_cut():
     assert c.time_s == pytest.approx(30, abs=0.5)
 
 
+def test_a_machine_near_the_mains_pitch_is_not_mains():
+    """A steady tone at 240.38 Hz skipped in an unedited video near a helicopter. Mains stays closer to 240."""
+    t = np.arange(60 * RATE) / RATE
+    noise = np.random.default_rng(3).normal(0, 1, len(t))
+    for pitch, cuts in ((240.05, 1), (240.38, 0)):
+        tone = np.sin(2 * np.pi * pitch * t + np.where(t < 30, 0, 2.0))
+        assert len(C.hum_breaks((noise + tone).astype(np.float32), RATE)) == cuts
+
+
 def test_a_drifting_grid_or_a_switched_machine_is_not_a_cut():
     """Both raised false alarms on real street recordings."""
     rng = np.random.default_rng(12)
@@ -450,6 +460,41 @@ def test_a_jets_engine_tone_gives_speed_and_distance(tmp_path):
     assert abs(e.tca - p.tca - p.d / p.c) < 2
 
 
+def many_tones(rng, p, pitches, level_db):
+    """A propeller plane's tones, none of them clear alone."""
+    n = FULL * 200
+    x = coloured_noise(n, FULL, rng, slope=0.5)
+    t = np.arange(n) / FULL
+    fade = 1 / np.hypot(1, (t - p.tca) * p.v / p.d)
+    jitter = np.interp(t, np.arange(0, 201, 0.1), rng.normal(size=2010))
+    phase = 2 * np.pi * np.cumsum(p.frequency(t) / p.f0 * (1 + 0.004 * jitter)) / FULL
+    y = x.copy()
+    for f in pitches:
+        amp = np.sqrt(2 * noise_density(x, FULL, f) * 10 ** (level_db / 10))
+        y += (amp * fade * np.sin(f * phase + f)).astype(np.float32)
+    return y
+
+
+def test_tones_too_faint_alone_are_found_together(tmp_path):
+    p = Pass(100, 75, 900, 100)
+    pitches = [100, 150, 200, 300, 400, 500, 600, 800]
+    assert find_together(many_tones(np.random.default_rng(33), p, pitches[:1], 9.0), FULL) == []
+    s = AudioSession(write_wav(tmp_path / "a.wav", many_tones(np.random.default_rng(33), p, pitches, 9.0), FULL))
+    found = s.find_flyovers()
+    assert [f["kind"] for f in found] == ["propeller"]
+    traced = s.trace(found[0]["box"])
+    points = Curve(True, None, [], *(np.array([q[k] for q in traced["points"]]) for k in ("t_s", "f_hz", "sigma_hz")))
+    e = curve_to_event(points)
+    assert e.v == pytest.approx(p.v, rel=0.15) and e.d / e.v == pytest.approx(p.d / p.v, rel=0.25)
+    assert abs(e.tca - p.tca - p.d / p.c) < 2
+
+
+def test_tones_that_rise_are_not_a_plane():
+    x = many_tones(np.random.default_rng(34), Pass(100, 75, 900, 100), [100, 200, 300, 400, 500, 600], 18.0)
+    assert len(find_together(x, FULL)) == 1
+    assert find_together(x[::-1].copy(), FULL) == []
+
+
 def test_level_and_sliding_whines_are_not_jets():
     rng = np.random.default_rng(32)
     n = FULL * 200
@@ -457,7 +502,8 @@ def test_level_and_sliding_whines_are_not_jets():
     for f in (1500 + 0 * t, 1500 + 3 * t, 2500 - 4 * t):  # a machine, one speeding up, one slowing down
         x = coloured_noise(n, FULL, rng, slope=0.5)
         amp = np.sqrt(2 * noise_density(x, FULL, 1500) * 10**3.0)
-        assert find_whines((x + amp * np.sin(2 * np.pi * np.cumsum(f) / FULL)).astype(np.float32), FULL) == []
+        y = (x + amp * np.sin(2 * np.pi * np.cumsum(f) / FULL)).astype(np.float32)
+        assert find_whines(y, FULL) == [] and find_together(y, FULL) == []
 
 
 def test_a_measured_plane_becomes_what_the_search_takes():
@@ -470,4 +516,8 @@ def test_a_measured_plane_becomes_what_the_search_takes():
     assert jet.ln_tau_sd >= 0.17 and jet.confidence == propeller.confidence
     assert min(np.linalg.eigvalsh(p.cov).min() for p in (jet, propeller)) > 0
     ripple = to_pass(Ripple(30.0, 12.0, 5.0), "jet", None)
+    clean = find_together(whine(np.random.default_rng(31), Pass(1300, 120, 1400, 100)), FULL)[0]
+    drawn = to_pass(curve_to_event(clean.curve, "jet"), "jet", "likely")
+    assert np.exp(drawn.ln_v) == pytest.approx(clean.speed, rel=1e-3) and drawn.ln_tau_sd == pytest.approx(0.22)
+    assert np.exp(drawn.ln_tau) == pytest.approx(clean.tau, rel=1e-3)
     assert ripple.ln_v is None and ripple.confidence < jet.confidence

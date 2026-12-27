@@ -57,6 +57,7 @@ def compile_all() -> dict:
         "windows": [{"zone": "UTC", "start_utc": _iso(BEGIN - 60), "end_utc": _iso(BEGIN + 60)}],
         "area": {"kind": "circle", "lat": LAT, "lon": LON, "radius_km": 5},
         "prior": "gaussian",
+        "tones": np.zeros((720, 600), np.int8),
     }
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "flights.parquet"

@@ -96,7 +96,7 @@ def load_nodes(paths, epoch0: float, classes=("P", "U"), step=STEP, between=None
         icao = tab["icao"].combine_chunks()
         typ, cls = tab["type"].combine_chunks(), tab["cls"].combine_chunks()
         code = icao.indices.to_numpy()
-        first = np.r_[0, np.flatnonzero(np.diff(code)) + 1]
+        first = np.r_[0, np.flatnonzero(np.diff(code)) + 1][: len(code)]  # none if there are no rows
         tr = np.repeat(np.arange(len(first)), np.diff(np.r_[first, len(code)])).astype(np.int64)
 
         def col(name, scale):

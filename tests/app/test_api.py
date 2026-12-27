@@ -77,12 +77,17 @@ def test_a_real_file_is_only_located_with_hints_like_the_tested_ones(monkeypatch
 
 
 def test_the_reason_names_what_is_missing():
-    found = SimpleNamespace(spots=[1])
+    found = SimpleNamespace(spots=[1], checked=None)
     why = lambda heard, **x: api._why_not({"planes": 3, "luck": 0.0, **x}, heard, found)  # noqa: E731
     assert "One flyover is not enough" in why(1)
     assert "Only 2 of the 5" in why(5, planes=2)
     assert why(5, luck=0.5) == api.CHANCE
     assert "too far from each other" in why(5)
+    found.checked = 9.0  # the sound was checked too, so two planes can do
+    assert "fewer than 2 planes" in why(1)
+    assert "too far from each other" in why(5, planes=2)
+    found.checked = 5.5
+    assert why(5, planes=2) == api.CHANCE
 
 
 def test_each_spots_own_time_zone_gives_the_same_answer():
