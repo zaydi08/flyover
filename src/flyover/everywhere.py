@@ -22,13 +22,14 @@ from dataclasses import dataclass, field
 import numpy as np
 from numba import njit, prange
 
+from . import curves
 from .places import distance
 from .terrain import elevation
 from .tracks import EARTH_R, MAX_GAP
 
 C = 340.0
 KINDS = {"P": 0, "J": 1, "H": 2, "U": 3}
-REACH = np.array([6000.0, 9000.0, 5000.0, 6000.0])  # m, slant distance beyond which a pass is ignored, by class
+REACH = np.array([10000.0, 9000.0, 5000.0, 10000.0])  # m, slant distance beyond which a pass is ignored, by class
 # Chance of finding a pass in the sound: PMAX / (1 + (distance / (gain * MID)) ** 2), by class.
 PMAX = np.array([0.9, 0.9, 0.8, 0.8])
 MID = np.array([2500.0, 4000.0, 2000.0, 2500.0])
@@ -45,6 +46,7 @@ LN_TAU = (2.9, 0.8)  # ln(distance / speed) of passes in general: mean and sd
 LN_V_SPAN = 1.6
 LOW = 0.5  # planes lower in the sky than this (height over distance) are often missed: their silence isn't counted
 ONE_PASS = 40.0  # s, closest points of one plane nearer in time than this are one pass
+SAME_S, SAME_CELLS = 12.0, 2.5  # cells this close with starts this close are one candidate
 BIN = 5.0  # s, step of the hearing distance over time
 TIME_SD = 1.0  # s, wind and timing errors on each closest approach
 WIDE_POLISH = 5e-8  # best cells of the coarse grid looked at closely, per m2: 20,000 for California, 200,000 for the US
@@ -71,6 +73,7 @@ class Pass:
     ln_v: float | None = None
     cov: np.ndarray | None = None  # of (tca, ln tau, ln v), when v is known
     confidence: float | None = None  # the detector's own, 0 to 1
+    line: tuple | None = None  # (seconds, ln pitch, its error) point by point, if the tone was traced
 
 
 @dataclass
@@ -417,12 +420,25 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
                     )
                     if s > out[q, u, keep - 1, 0]:
                         w = keep - 1
+                        lat, lon = la0 + (cell // nx + 0.5) * dla, lo0 + (cell % nx + 0.5) * dlo
+                        for h in range(keep):  # neighbouring cells mostly say the same: keep the best of them
+                            o = out[q, u, h]
+                            if o[0] == -np.inf:
+                                break
+                            if (
+                                abs(o[1] - best_s[0]) < SAME_S
+                                and abs(o[2] - lat) < SAME_CELLS * dla
+                                and abs(o[3] - lon) < SAME_CELLS * dlo
+                            ):
+                                w = h if s > o[0] else -1
+                                break
+                        if w < 0:
+                            continue
                         while w > 0 and out[q, u, w - 1, 0] < s:
                             out[q, u, w] = out[q, u, w - 1]
                             w -= 1
                         out[q, u, w, 0], out[q, u, w, 1] = s, best_s[0]
-                        out[q, u, w, 2] = la0 + (cell // nx + 0.5) * dla
-                        out[q, u, w, 3] = lo0 + (cell % nx + 0.5) * dlo
+                        out[q, u, w, 2], out[q, u, w, 3] = lat, lon
     return out
 
 
@@ -710,6 +726,9 @@ class Sky:
         )
         legs = legs[use[legs]]
         nd = (n.t, n.lat, n.lon, n.z)
+        traced = None
+        if any(p.line is not None for p in passes):
+            traced = curves.pack([p.line for p in passes])
         common = (nd, n.track, self.cls, info, ln, sound, MATCH, hear)
 
         def scan(grid_m, which, near=None, tick=None):
@@ -752,6 +771,11 @@ class Sky:
                     refine(t[o, 1:4], reach, own, nd_, track_, cls_, sets[u], info, *model, length, half, GAINS, quiet,
                            REACH, self.terrain.args, grid_m)
                 )  # fmt: skip
+            if traced:
+                for i, u in enumerate(which):
+                    lines = traced[0].copy()
+                    lines[:, 0] += (sets[u][:, 0] - obs[:, 0])[:, None]
+                    out[i] = curves.weigh(out[i], lines, traced[1], n, self.terrain.args, when.half)
             return out
 
         rows = scan(grid_m, list(range(len(sets))), tick=(lambda x: progress(0.9 * x)) if progress else None)

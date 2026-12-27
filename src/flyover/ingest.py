@@ -28,14 +28,17 @@ from .terrain import Terrain
 
 FT = 0.3048
 KT = 0.514444
-MAX_AGL_M = 5500.0
+# m above ground up to which a plane may be heard. Propellers carry further than jets, and a turboprop climbing away was
+# once heard from 5,540 m up. Few of them fly this high, so it adds little to the file.
+MAX_AGL_M = {"J": 5500.0}
+MAX_AGL_OTHER_M = 10000.0
 MAX_SPEED = 400.0  # m/s; anything faster between two points is a position jump
 # Height of the WGS84 ellipsoid above mean sea level varies from about -8 to -37 m over the
 # contiguous US. One constant is good to ~20 m; see docs/decisions.md.
 GEOID_CONUS_M = -30.0
 # A point is left out when the straight line between its kept neighbours passes this close to it.
 THIN_M, THIN_Z, THIN_GAP = 20.0, 12.0, 25.0
-FORMAT = b"2"  # 2: jets included and straight stretches thinned out
+FORMAT = b"3"  # 2: jets included and straight stretches thinned out, 3: propeller planes up to 10 km
 
 _types: dict = {}
 _terrain: Terrain | None = None
@@ -127,7 +130,7 @@ def parse_trace(blob: bytes, types: dict, terrain: Terrain):
         geom = np.where(has_geom, geom, baro + np.interp(t, t[both], (geom - baro)[both]))
     z = np.where(np.isfinite(geom), geom - GEOID_CONUS_M, baro)
     ok = inside & np.isfinite(z)
-    ok[ok] = z[ok] - terrain(lat[ok], lon[ok]) < MAX_AGL_M
+    ok[ok] = z[ok] - terrain(lat[ok], lon[ok]) < MAX_AGL_M.get(cls, MAX_AGL_OTHER_M)
     idx = np.flatnonzero(ok)
     if len(idx) < 3:
         return None

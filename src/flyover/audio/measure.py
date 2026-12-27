@@ -17,6 +17,7 @@ SURE_RIPPLE = {"likely": 0.4, "possible": 0.2, None: 0.2}
 # TONES_ERROR is the same for a plane measured from all its tones together: 4.3 s, 21% and 12% in 39 matches,
 # rounded up because pairs too far apart to match aren't counted.
 TONES_ERROR = np.array([[4.5**2, 0, 0], [0, 0.22**2, 0.5 * 0.22 * 0.15], [0, 0.5 * 0.22 * 0.15, 0.15**2]])
+MAX_FAR = 11000.0  # m; a propeller plane was heard clearly from 6.1 km
 JET_ERROR = np.array([[3.0**2, 0, 0], [0, 0.17**2, 0.5 * 0.17 * 0.15], [0, 0.5 * 0.17 * 0.15, 0.15**2]])
 
 
@@ -36,7 +37,7 @@ def curve_to_event(curve: Curve, kind: str = "propeller"):
     if not curve.ok:
         raise AudioError(curve.error)
     fit = fit_flyby(curve.times, curve.freqs)
-    if fit is None or fit.sd[2] / fit.d > 0.25 or not (20 < fit.v < 200 and 80 < fit.d < 6000):
+    if fit is None or fit.sd[2] / fit.d > 0.25 or not (20 < fit.v < 200 and 80 < fit.d < MAX_FAR):
         raise AudioError("This curve is too short or too faint to tell how far away the plane was.")
     # Point-to-point scatter, which the fit's own shape errors don't affect.
     noise = max(float(np.std(np.diff(curve.freqs, 2))) / np.sqrt(6), 0.1)
