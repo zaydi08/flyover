@@ -297,3 +297,28 @@ One hour of real sound, from opening the file to all finds traced, took 63 s and
 machine; the jet picture went from 10 to 2.7 s. The noise level is measured on many tiles at once, Fourier transforms
 use every core, and the signs of a cut are looked for side by side. Rounding differs, so pictures change by one shade in
 under 0.01% of pixels and traced pitches by less than 0.0001 Hz. The 17 finds and the cuts in that hour stayed the same.
+
+## All of a plane's tones together (after version 3)
+
+Version 3's search named a place for 1 of 19 held-out recordings, mostly for lack of planes with a clear tone. On the building
+recordings about half of the tracked planes that were missed did leave tones, but too faint, too low or too few to trust one at a
+time. `audio/together.py` scores each possible pass by adding up every tone from 60 to 5,400 Hz that follows it.
+
+Real sound, the same 14 building sites (one hour each), matched to adsb.lol tracks on time, speed and distance / speed with one clock
+offset fitted per site. The settings were chosen while looking at these, so expect new places to do worse.
+
+| | Finds | Matched | By luck, mean (most in 60) |
+|---|---|---|---|
+| Single engine tones, version 3, from 9 up | 50 | 29 | 7.6 |
+| All tones together, from 8 up ("possible") | 80 | 39 | 10.4 (15) |
+| All tones together, from 12 up ("likely") | 45 | 30 | 6.8 (10) |
+
+- **Chance finds.** An aircraft only falls in pitch. The same recordings played backwards gave 5 finds from 8 up and 1 from 12 up. So
+  most unmatched finds are real things passing: aircraft that adsb.lol doesn't have, or fast road traffic.
+- **Streets.** All 22 finds on three Adelaide streets came during labelled aircraft, and covered 22 of the 33 labelled there. Two
+  hours of a Barcelona street gave none.
+- **Three things are thrown out:** passes slower than 50 m/s, mostly road traffic; tones that a straight slide of up to 0.4% a second
+  explains, such as an engine slowing down; and tones that climb again just after, which are a jet's ground echo.
+- **It adds to the single-tone finders and doesn't replace them.** A plane with one clear tone is measured more exactly from that tone.
+  Used alone, the new finder placed one recording fewer across the whole US.
+- Against the tracks, one sigma: 12% in speed, 21% in distance / speed and 4.3 s in the closest time.

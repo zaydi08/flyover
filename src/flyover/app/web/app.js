@@ -381,7 +381,7 @@ function listBoxes() {
   $('#sum-flyovers').textContent = names.length ? `${names.length} boxed` : '';
   refreshLocate();
   if (!gram.boxes.length) {
-    return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. It takes at least three planes to name a place, and more are better.'));
+    return $('#boxes').replaceChildren(h('p', { className: 'empty' }, 'No boxes yet. It takes at least two planes to name a place, and more are better.'));
   }
   // A trace can finish while someone is typing, so a half-typed number survives the redraw.
   const active = document.activeElement?.dataset?.cell, typed = document.activeElement?.value;
