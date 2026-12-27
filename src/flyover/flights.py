@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-READY = "https://github.com/zaydi08/flyover/releases/download/flight-days-2/{day}.parquet"
+READY = "https://github.com/zaydi08/flyover/releases/download/flight-days-3/{day}.parquet"
 ARCHIVE = "https://github.com/adsblol/globe_history_{y}/releases/download/{tag}/{tag}.{part}"
 TYPES = "https://raw.githubusercontent.com/wiedehopf/tar1090-db/master/db/icao_aircraft_types2.js"
 WHOLE = "tar"  # days under 2 GB are one file, larger ones are split
@@ -57,8 +57,8 @@ def terrain_path() -> Path | None:
 
 
 def day_path(day: date) -> Path:
-    """Named apart from the first format, which had no jets, so days saved by an older app are fetched again."""
-    return home() / "tracks" / f"{day}-all.parquet"
+    """Named after what the format holds, so days saved by an older app, with less in them, are fetched again."""
+    return home() / "tracks" / f"{day}-10km.parquet"
 
 
 def day_name(day: date) -> str:
