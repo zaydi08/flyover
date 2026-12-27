@@ -4,6 +4,8 @@
 
 passes: one JSON of measured flyovers per recording (sound only), and split.json. The true places are read here to
 make the "within 50 km" hint and to score the answer. The search itself is never given them.
+--sound DIR also checks the best places against the sound itself (exact.py), as the app does. DIR holds the hours of
+sound that eclipse_passes.py listened to. --join treats all hours of one recording as one long recording.
 --shift moves every recording by whole hours, so that nothing can truly match: any place named then is wrong.
 """
 
@@ -17,17 +19,39 @@ from pathlib import Path
 
 import numpy as np
 
+from flyover import exact
+from flyover.api import us_grid
 from flyover.audio.measure import to_pass
+from flyover.audio.together import pack, tone_map
 from flyover.everywhere import Pass, Sky, verdict
 from flyover.physics import fit_flyby
-from flyover.places import PlaceHint, States, TimeHint, distance
+from flyover.places import PlaceHint, TimeHint, distance
 from flyover.sim import Event
 from flyover.terrain import Terrain
 from flyover.tracks import EARTH_R, load_nodes
 
 
-def read(path):
-    d = json.loads(path.read_text())
+def join(paths):
+    """The hours of one recording as one."""
+    hours = [json.loads(p.read_text()) for p in paths]
+    whole = hours[0] | {"passes": [], "length_s": sum(h["length_s"] for h in hours)}
+    whole["audible"] = hours[0]["audible"] | {
+        k: [x for h in hours for x in h["audible"][k]] for k in ("jet", "propeller")
+    }
+    first = datetime.fromisoformat(hours[0]["start_utc"])
+    for h in hours:
+        late = (datetime.fromisoformat(h["start_utc"]) - first).total_seconds()
+        whole["passes"] += [p | {"tca": p["tca"] + late, "t": [t + late for t in p["t"]]} for p in h["passes"]]
+    return whole
+
+
+def tones(paths, length):
+    """The sound as exact.check() wants it."""
+    x = np.concatenate([np.load(p, mmap_mode="r")[: int(length / len(paths) * 12000)] for p in paths])
+    return pack(tone_map(np.asarray(x, np.float32), 12000))
+
+
+def read(d):
     passes = []
     for p in d["passes"]:
         if p.get("shape") == "fall":
@@ -69,22 +93,29 @@ def main():
     p.add_argument("--shuffles", type=int, default=10)
     p.add_argument("--audible", type=int, default=1)
     p.add_argument("--quiet", type=float, default=1.0)
+    p.add_argument("--sound", type=Path)
+    p.add_argument("--join", action="store_true")
     p.add_argument("--out", type=Path)
     a = p.parse_args()
     split = json.loads((a.passes / "split.json").read_text())[a.split]
     truth = json.loads(a.truth.read_text())
     terrain = Terrain.load(a.data / "aux" / "dem_conus.npz")
-    states = States.from_geojson(a.data / "aux" / "states.json")
-    for f in sorted(a.passes.glob("*_*.json")):
-        rec = f.name.split("_")[0]
+    states = us_grid()
+    hours = [[f] for f in sorted(a.passes.glob("*_*.json"))]
+    if a.join:
+        hours = [[f for [f] in hours if f.name.startswith(rec)] for rec in sorted({f.name[:8] for [f] in hours})]
+    for files in hours:
+        rec = files[0].name.split("_")[0]
         if rec not in split or (a.only and rec not in a.only):
             continue
-        start, length, passes, audible = read(f)
+        start, length, passes, audible = read(join(files))
+        z = tones([a.sound / f"{f.stem}.npy" for f in files], length) if a.sound else None
         la, lo = np.radians(truth[rec])
-        rng = np.random.default_rng(int(rec))
-        ang, r = rng.uniform(0, 2 * np.pi), 5e4 * np.sqrt(rng.uniform(0, 0.5))
-        near = PlaceHint(states, la + r * np.sin(ang) / EARTH_R, lo + r * np.cos(ang) / EARTH_R / np.cos(la), 5e4)
         for shift in a.shift:
+            # the runs with --sound also move the middle of the 50 km circle for every shift
+            rng = np.random.default_rng([int(rec), 1, 0, int(shift) + 99] if a.sound else int(rec))
+            ang, r = rng.uniform(0, 2 * np.pi), 5e4 * np.sqrt(rng.uniform(0, 0.5))
+            near = PlaceHint(states, la + r * np.sin(ang) / EARTH_R, lo + r * np.cos(ang) / EARTH_R / np.cos(la), 5e4)
             s = start + timedelta(hours=shift)
             sky, epoch0 = sky_for(a.flights, s, length, max(a.minutes) * 60, terrain)
             for minutes in a.minutes if sky else []:
@@ -100,13 +131,17 @@ def main():
                         audible=audible if a.audible else None,
                         quiet=a.quiet,
                     )
+                    if z is not None:
+                        exact.check(got, passes, sky.nodes, terrain, z, minutes * 60)
                     v = verdict(got)
                     km = np.array([distance(x.lat, x.lon, la, lo) / 1000 for x in got.spots])
                     share = np.array([x.mass for x in got.spots])
                     row = dict(
                         recording=rec, heard=len(passes), minutes=minutes, place=place, shift=shift, said=v["passed"],
-                        km=round(float(km[0]), 2) if len(km) else None, luck=round(v["luck"], 4), planes=v["planes"],
+                        km=round(float(km[0]), 3 if a.sound else 2) if len(km) else None,
+                        luck=round(v["luck"], 4), planes=v["planes"],
                         radius=round(v["radius"] / 1000, 2), score=round(got.score, 2),
+                        hours=round(length / 3600, 1), checked=None if got.checked is None else round(got.checked, 2),
                         clock=round(float(got.spots[0].start - when.centre), 1) if len(km) else None,
                         shuffled=[round(x, 1) for x in sorted(got.shuffled)],
                         true_mass=round(float(share[km < 1].sum()), 3),

@@ -322,3 +322,5 @@ offset fitted per site. The settings were chosen while looking at these, so expe
 - **It adds to the single-tone finders and doesn't replace them.** A plane with one clear tone is measured more exactly from that tone.
   Used alone, the new finder placed one recording fewer across the whole US.
 - Against the tracks, one sigma: 12% in speed, 21% in distance / speed and 4.3 s in the closest time.
+- **On seven new sites** it added a second named place out of seven in three hours of sound, and none in single hours:
+  `results/real/README.md`.
