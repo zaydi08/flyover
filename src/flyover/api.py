@@ -27,15 +27,13 @@ SAME_PASS = 15.0  # s, a ground echo this close to a falling tone is the same pl
 CLOCK = 150.0  # s, how far off a recorder's own clock can be: real ones were up to 2 minutes wrong
 SHUFFLES = 20
 LONG_H, LONG_SHUFFLES = 2, 8  # h of possible starts over which fewer copies are searched, to save time
-# A real recording is only called located in searches like the ones that were tested: this near, and a
-# start known to 5 minutes.
-# On 19 recordings kept aside, those named 1 place, correctly. Whole-US searches named 1, 3,694 km off.
+# A search this near, with a start known to 5 minutes, needs no more than everywhere.verdict() asks. A wider one gives
+# chance more places and times to match, so it is only called located with a score over WIDE_SCORE. On the building
+# recordings no wrong day scored over 5, near or over the whole US.
 TESTED_KM = 50
 TESTED_S = 300
-WIDE = (
-    "The planes match, but this search is wider than the ones that proved reliable, and a wide search has been wrong "
-    "before. To confirm it, give a start time known to 5 minutes and an area of 50 km or less."
-)
+WIDE_SCORE = 10.0
+WIDE = "The planes match, but in a search this wide that takes a stronger match than this one. To confirm it, give a start time known to 5 minutes and an area of 50 km or less."
 # Chance that a find is a plane in the flight data, by how it was heard and how sure the detector was. The same
 # numbers as in experiments/eclipse_passes.py, which the search was tested with.
 CONFIDENCE = {"fall": {"likely": 0.9, "possible": 0.5}, "echo": {"likely": 0.4, "possible": 0.2}}
@@ -374,13 +372,14 @@ def locate(request, flyovers, progress, simulated=False) -> dict:
     """Run the whole search. ``progress(share, stage)`` may raise InterruptedError to cancel."""
     result = _locate(request, flyovers, progress)
     result["simulated"] = simulated
-    if result["verdict"] == "located" and not (simulated or tested(request)):
+    strong = result["verdict"] == "located" and result["chance"]["score"] >= WIDE_SCORE
+    if result["verdict"] == "located" and not (simulated or strong or tested(request)):
         result |= {"verdict": "possible", "reason": WIDE}
     return result
 
 
 def tested(request) -> bool:
-    """Whether real recordings with hints this narrow were tested (docs/decisions-app.md)."""
+    """Whether the hints are narrow enough to trust an ordinary match (docs/decisions-app.md)."""
     area = request["area"]
     near = area["kind"] == "circle" and area["radius_km"] <= TESTED_KM
     starts = [_start(w) for w in request["windows"]]

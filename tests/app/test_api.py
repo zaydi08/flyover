@@ -74,6 +74,8 @@ def test_a_real_file_is_only_located_with_hints_like_the_tested_ones(monkeypatch
     for loose in ({}, {"windows": exact, "area": wide}, {"windows": exact, "area": {"kind": "country"}}):
         held = run(request(**loose), simulated=False)
         assert held["verdict"] == "possible" and held["reason"] == api.WIDE
+    fits["chance"]["score"] = api.WIDE_SCORE + 1
+    assert run(request(), simulated=False)["verdict"] == "located"
 
 
 def test_the_reason_names_what_is_missing():
