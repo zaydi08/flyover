@@ -103,6 +103,7 @@ def _scan(snr, shift, gain, cost, need):
             if c < need[s] or c + need[s] >= nt:
                 continue
             total[:] = 0
+            spent = np.float32(0)  # the cost is the same at every pitch, so it is taken off once, at the end
             for j in range(max(0, half - c), min(m, nt - c + half)):
                 g = gain[s, j]
                 if g < MIN_GAIN:  # too far away to be expected above the noise
@@ -110,16 +111,12 @@ def _scan(snr, shift, gain, cost, need):
                 row = c + j - half
                 k = shift[s, j]
                 a, b = max(0, -k), min(nf, nf - k)
-                e = cost[s, j]
+                spent += cost[s, j]
                 for f in range(a, b):
-                    total[f] += g * snr[row, f + k] - e
-                for f in range(0, a):
-                    total[f] -= e
-                for f in range(b, nf):
-                    total[f] -= e
+                    total[f] += g * snr[row, f + k]
             for f in range(nf):
-                if total[f] > best[c, f]:
-                    best[c, f] = total[f]
+                if total[f] - spent > best[c, f]:
+                    best[c, f] = total[f] - spent
                     which[c, f] = s
     return best, which
 

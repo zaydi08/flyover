@@ -7,9 +7,12 @@ at every pitch and time, and a value of 10 means 10 dB above the noise.
 from __future__ import annotations
 
 import itertools
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.fft import rfft
 
 WINDOW_S = 2.0
 HOP_S = 0.25
@@ -17,6 +20,7 @@ FMIN = 20.0
 FMAX = 1000.0
 NOISE_BAND_HZ = 16.0
 NOISE_TIME_S = 4.0
+CORES = os.cpu_count() or 1
 
 
 @dataclass
@@ -39,11 +43,16 @@ def stft_power(
     keep = (freqs >= fmin) & (freqs <= fmax)
     starts = np.round(np.asarray(times) * rate).astype(int) - n // 2
     out = np.empty((len(starts), int(keep.sum())), np.float32)
-    padded = np.concatenate([np.zeros(n, np.float32), x, np.zeros(n, np.float32)])
     for a in range(0, len(starts), 256):
-        s = np.clip(starts[a : a + 256] + n, 0, len(padded) - n)
-        frames = padded[s[:, None] + np.arange(n)] * win
-        out[a : a + 256] = np.abs(np.fft.rfft(frames, nfft)[:, keep]) ** 2
+        s = np.clip(starts[a : a + 256], -n, len(x))
+        first, last = s.min(), s.max() + n
+        near = x[max(first, 0) : max(last, 0)]  # only the part these windows touch, with silence around the ends
+        if first < 0 or last > len(x):
+            near = np.concatenate([np.zeros(max(-first, 0), x.dtype), near, np.zeros(max(last - len(x), 0), x.dtype)])
+        frames = np.lib.stride_tricks.sliding_window_view(near, n)[s - first] * win
+        # Threads don't pay off for a handful of short windows.
+        z = rfft(frames, nfft, workers=CORES if frames.size > 1e6 else 1)[:, keep]
+        out[a : a + 256] = z.real**2 + z.imag**2
     return out, freqs[keep]
 
 
@@ -60,17 +69,22 @@ def noise_floor(power: np.ndarray, times: np.ndarray, freqs: np.ndarray, time_s:
     bf = min(max(int(round(NOISE_BAND_HZ / (freqs[1] - freqs[0]))), 1), nf)
     te = np.linspace(0, nt, max(nt // bt, 1) + 1).astype(int)
     fe = np.linspace(0, nf, max(nf // bf, 1) + 1).astype(int)
-    tiles = np.array(
-        [[np.median(power[a:b, c:d]) for c, d in itertools.pairwise(fe)] for a, b in itertools.pairwise(te)]
-    )
+    tiles = np.empty((len(te) - 1, len(fe) - 1))
+    tall = np.diff(te)
+    for h in np.unique(tall):  # tiles of one height are done together, which is far faster than one by one
+        mine = np.flatnonzero(tall == h)
+        rows = te[mine][:, None] + np.arange(h)
+        for k, (c, d) in enumerate(itertools.pairwise(fe)):
+            tiles[mine, k] = np.median(power[:, c:d][rows].reshape(len(mine), -1), axis=1)
     tiles = np.log(np.maximum(tiles / np.log(2), 1e-30))  # exponential: median = mean ln 2
     tc, fc = (te[:-1] + te[1:] - 1) / 2, (fe[:-1] + fe[1:] - 1) / 2
-    rows = np.array([np.interp(np.arange(nf), fc, r) for r in tiles])
+    rows = np.array([np.interp(np.arange(nf), fc, r) for r in tiles], np.float32)
     pos = np.interp(np.arange(nt), tc, np.arange(len(tc)))
     lo = np.minimum(pos.astype(int), len(tc) - 1)
     hi = np.minimum(lo + 1, len(tc) - 1)
-    w = (pos - lo)[:, None]
-    return np.exp(rows[lo] * (1 - w) + rows[hi] * w).astype(np.float32)
+    w = (pos - lo)[:, None].astype(np.float32)
+    level = rows[lo] * (1 - w) + rows[hi] * w
+    return np.exp(level, out=level)
 
 
 def spectrogram(
@@ -88,9 +102,9 @@ def spectrogram(
     # Work on a wider pitch range so the floor is well measured at the edges.
     lo, hi = max(fmin - NOISE_BAND_HZ, 10.0), min(fmax + NOISE_BAND_HZ, rate / 2 * 0.95)
     power, freqs = stft_power(x, rate, times, window_s, lo, hi)
-    snr = power / noise_floor(power, times, freqs)
     # Filled gaps and digital silence carry no information.
     silent = power.max(axis=1) < 1e-13
+    snr = np.divide(power, noise_floor(power, times, freqs), out=power)
     snr[silent] = 0
     keep = (freqs >= fmin) & (freqs <= fmax)
     return Spectrogram(snr[:, keep], times, freqs[keep], window_s)
@@ -122,7 +136,7 @@ def _resample(a: np.ndarray, centres: np.ndarray, lo: float, hi: float, n: int) 
     pos = np.interp(mid, centres, np.arange(len(centres)))
     i = np.minimum(pos.astype(int), len(centres) - 1)
     j = np.minimum(i + 1, len(centres) - 1)
-    w = (pos - i)[:, None]
+    w = (pos - i)[:, None].astype(np.float32)
     out = a[i] * (1 - w) + a[j] * w
     for k in np.flatnonzero(a1 - a0 > 1):
         out[k] = a[a0[k] : a1[k]].max(axis=0)
@@ -148,11 +162,16 @@ def image(
     edges = np.linspace(t0, t1, cols + 1)
     # A few minutes at a time, so memory stays flat on very long recordings.
     step = max(int(600 / ((t1 - t0) / cols)), 1)
-    for a in range(0, cols, step):
+
+    def draw(a):
         b = min(a + step, cols)
         spec = spectrogram(x, rate, edges[a], edges[b], fmin, fmax, window, hop)
-        db = 10 * np.log10(np.maximum(spec.snr, 1e-3))
+        db = np.log10(np.maximum(spec.snr, 1e-3, out=spec.snr), out=spec.snr)
+        db *= 10
         db = _resample(db, spec.times, edges[a], edges[b], b - a)
         db = _resample(db.T, spec.freqs, fmin, fmax, rows)
         out[:, a:b] = (np.clip((db - lo) / (hi - lo), 0, 1) * 255).round()
+
+    with ThreadPoolExecutor(min(CORES, 2)) as pool:
+        list(pool.map(draw, range(0, cols, step)))
     return out

@@ -10,11 +10,13 @@ from __future__ import annotations
 import itertools
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 
 from .extract import _PROTOCOLS, CUT_RATE, Gap, _tool, _url, find_gaps, stream_samples
+from .spectrogram import CORES
 
 FRAME = 320  # samples at CUT_RATE, 20 ms
 BANDS = 24
@@ -89,59 +91,63 @@ def background_steps(levels: np.ndarray) -> list[Cut]:
     return cuts
 
 
+def _hum_skips(x: np.ndarray, rate: int, f: int, k: int) -> tuple[float, np.ndarray]:
+    """How strong the hum at ``f`` Hz (the k-th tone of the mains) is, and how much a skip explains at each moment."""
+    step = rate // 10
+    n, side = len(x) // step, HUM_SIDE
+    z = np.empty(n, complex)
+    for a in range(0, n, 600):  # a minute at a time
+        b = min(a + 600, n)
+        t = np.arange(a * step, b * step) / rate
+        z[a:b] = (x[a * step : b * step] * np.exp(-2j * np.pi * f * t)).reshape(b - a, step).mean(axis=1)
+    size = np.abs(z)
+    z *= np.minimum(1, 2 * np.median(size) / np.maximum(size, 1e-12))  # tame bangs and speech
+    whole = np.zeros(n - 2 * side + 1)  # best unbroken wave
+    split = np.zeros_like(whole)  # best wave with a skip
+    turn, sudden = np.zeros_like(whole), np.zeros_like(whole)
+    weaker, louder = np.zeros_like(whole), np.zeros_like(whole)
+    for df in np.arange(-0.1 * k, 0.1 * k + 0.005, 0.01):  # the grid wanders a little
+        run = np.concatenate([[0], np.cumsum(z * np.exp(-0.2j * np.pi * df * np.arange(n)))])
+        before = run[side : n - side + 1] - run[: n - 2 * side + 1]
+        after = run[2 * side :] - run[side : n - side + 1]
+        whole = np.maximum(whole, np.abs(before + after) ** 2)
+        both = (np.abs(before) + np.abs(after)) ** 2
+        better = both > split
+        split = np.where(better, both, split)
+        turn = np.where(better, np.angle(after * np.conj(before)), turn)
+        weaker = np.where(better, np.minimum(np.abs(before), np.abs(after)), weaker)
+        louder = np.where(better, np.maximum(np.abs(before), np.abs(after)), louder)
+        # Four 1.5 s pieces around the moment: how far the wave turns between each.
+        q = [run[side + j * HUM_NEAR : n - side + 1 + j * HUM_NEAR] for j in range(-2, 3)]
+        q = [late - early for early, late in itertools.pairwise(q)]
+        steps = [np.angle(late * np.conj(early)) for early, late in itertools.pairwise(q)]
+        sudden = np.where(better, steps[1] - (steps[0] + steps[2]) / 2, sudden)
+    power = np.concatenate([[0], np.cumsum(np.abs(z) ** 2)])
+    noise = (power[2 * side :] - power[: n - 2 * side + 1] - split / (2 * side)) / (2 * side) + 1e-15
+    gain = (split - whole) / (2 * side) / noise
+    clear = (np.abs(turn) > MIN_SKIP_RAD) & (weaker**2 / side / noise > 10)
+    # A cut moves the wave at once and leaves its strength alone. A drifting grid
+    # turns it smoothly, and a machine switching on or off changes its strength.
+    clear &= np.abs(np.angle(np.exp(1j * sudden))) > MIN_SKIP_RAD
+    clear &= np.abs(np.angle(np.exp(1j * (turn - sudden)))) < 0.8
+    clear &= louder < 1.5 * weaker
+    return float(np.median(split / (2 * side) / noise)), np.where(clear, gain, 0)
+
+
 def hum_breaks(x: np.ndarray, rate: int) -> list[Cut]:
     """Skips in mains hum, which runs unbroken through a real recording.
 
     Around each moment, compares one steady wave against the same wave with a
     skip in it, over eight seconds either side.
     """
-    step = rate // 10
-    n, side = len(x) // step, HUM_SIDE
-    if n < 2 * side:
+    side = HUM_SIDE
+    if len(x) // (rate // 10) < 2 * side:
         return []
-    best = None
-    for mains, k in ((50, 1), (50, 2), (50, 3), (60, 1), (60, 2), (60, 3), (60, 4)):
-        f = mains * k
-        z = np.empty(n, complex)
-        for a in range(0, n, 600):  # a minute at a time
-            b = min(a + 600, n)
-            t = np.arange(a * step, b * step) / rate
-            z[a:b] = (x[a * step : b * step] * np.exp(-2j * np.pi * f * t)).reshape(b - a, step).mean(axis=1)
-        size = np.abs(z)
-        z *= np.minimum(1, 2 * np.median(size) / np.maximum(size, 1e-12))  # tame bangs and speech
-        whole = np.zeros(n - 2 * side + 1)  # best unbroken wave
-        split = np.zeros_like(whole)  # best wave with a skip
-        turn, sudden = np.zeros_like(whole), np.zeros_like(whole)
-        weaker, louder = np.zeros_like(whole), np.zeros_like(whole)
-        for df in np.arange(-0.1 * k, 0.1 * k + 0.005, 0.01):  # the grid wanders a little
-            run = np.concatenate([[0], np.cumsum(z * np.exp(-0.2j * np.pi * df * np.arange(n)))])
-            before = run[side : n - side + 1] - run[: n - 2 * side + 1]
-            after = run[2 * side :] - run[side : n - side + 1]
-            whole = np.maximum(whole, np.abs(before + after) ** 2)
-            both = (np.abs(before) + np.abs(after)) ** 2
-            better = both > split
-            split = np.where(better, both, split)
-            turn = np.where(better, np.angle(after * np.conj(before)), turn)
-            weaker = np.where(better, np.minimum(np.abs(before), np.abs(after)), weaker)
-            louder = np.where(better, np.maximum(np.abs(before), np.abs(after)), louder)
-            # Four 1.5 s pieces around the moment: how far the wave turns between each.
-            q = [run[side + j * HUM_NEAR : n - side + 1 + j * HUM_NEAR] for j in range(-2, 3)]
-            q = [late - early for early, late in itertools.pairwise(q)]
-            steps = [np.angle(late * np.conj(early)) for early, late in itertools.pairwise(q)]
-            sudden = np.where(better, steps[1] - (steps[0] + steps[2]) / 2, sudden)
-        power = np.concatenate([[0], np.cumsum(np.abs(z) ** 2)])
-        noise = (power[2 * side :] - power[: n - 2 * side + 1] - split / (2 * side)) / (2 * side) + 1e-15
-        strength = float(np.median(split / (2 * side) / noise))
-        if best is None or strength > best[0]:
-            gain = (split - whole) / (2 * side) / noise
-            clear = (np.abs(turn) > MIN_SKIP_RAD) & (weaker**2 / side / noise > 10)
-            # A cut moves the wave at once and leaves its strength alone. A drifting grid
-            # turns it smoothly, and a machine switching on or off changes its strength.
-            clear &= np.abs(np.angle(np.exp(1j * sudden))) > MIN_SKIP_RAD
-            clear &= np.abs(np.angle(np.exp(1j * (turn - sudden)))) < 0.8
-            clear &= louder < 1.5 * weaker
-            best = (strength, f, np.where(clear, gain, 0))
-    _, f, gain = best
+    tones = [(50, 1), (50, 2), (50, 3), (60, 1), (60, 2), (60, 3), (60, 4)]
+    with ThreadPoolExecutor(CORES) as pool:
+        found = list(pool.map(lambda tone: _hum_skips(x, rate, tone[0] * tone[1], tone[1]), tones))
+    best = max(range(len(tones)), key=lambda i: found[i][0])
+    f, gain = tones[best][0] * tones[best][1], found[best][1]
     cuts = []
     while gain.max() > MIN_SKIP_GAIN:
         i = int(gain.argmax())
@@ -221,8 +227,12 @@ def merge(cuts: list[Cut]) -> list[Cut]:
 
 
 def find_cuts(path, x: np.ndarray, rate: int, info) -> list[Cut]:
-    levels = band_levels(stream_samples(path, CUT_RATE, offset_s=info.audio_offset_s))
-    cuts = gap_cuts(find_gaps(path)) + silence_cuts(levels) + background_steps(levels) + hum_breaks(x, rate)
-    if info.has_video:
-        cuts += scene_changes(path)
+    with ThreadPoolExecutor(4) as pool:  # reading the file again is mostly waiting for ffmpeg
+        gaps = pool.submit(find_gaps, path)
+        levels = pool.submit(lambda: band_levels(stream_samples(path, CUT_RATE, offset_s=info.audio_offset_s)))
+        pictures = pool.submit(scene_changes, path) if info.has_video else None
+        hum = hum_breaks(x, rate)
+        cuts = gap_cuts(gaps.result()) + silence_cuts(levels.result()) + background_steps(levels.result()) + hum
+        if pictures:
+            cuts += pictures.result()
     return merge(cuts)

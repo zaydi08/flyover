@@ -221,8 +221,8 @@ def _count(days, start, end, box):
 
 
 def _run_seconds(rows):
-    """Rough. On a 4-core machine: 8 s for 25,000 positions, 86 s for 0.7 million, 244 s for 2.7 million."""
-    return 7 + rows / 11_000
+    """Rough. On a 4-core machine: 4 s for 32,000 positions, 23 s for 2.9 million, 44 s for 6.9 million."""
+    return 5 + rows / 170_000
 
 
 def _too_long(days):

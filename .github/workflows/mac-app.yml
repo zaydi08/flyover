@@ -43,9 +43,11 @@ jobs:
           sleep 30; screencapture -x window.png || echo "no screenshot"
           wait $app && ok=0 || ok=1
           cat smoke.txt; exit $ok
-      - name: Run one real search inside the packaged app, twice, because the first run compiles it
+      - name: Run one real search inside the packaged app, twice, after compiling it ahead as the window does
         run: |
           mkdir -p home && cp -r tests/data/tracks home/
+          time FLYOVER_HOME="$PWD/home" dist/Flyover.app/Contents/MacOS/Flyover --warm
+          ls "$PWD"/home/compiled/ready-*
           for i in 1 2; do FLYOVER_HOME="$PWD/home" dist/Flyover.app/Contents/MacOS/Flyover --search tests/data/search.json; done
       # A small copy in the log, so the look of a build can be checked without downloading it.
       - run: test ! -f window.png || (sips -Z 1300 -s format jpeg -s formatOptions 45 window.png --out small.jpg >/dev/null; echo "JPEG $(base64 -i small.jpg)")

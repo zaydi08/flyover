@@ -290,3 +290,10 @@ effect but are too few to measure its size. Because half the sites were nearly d
 **Loading at 12 kHz.** Needed for the ripple. The propeller code still runs on a 4 kHz copy, so its results and speed don't change.
 
 To redo the finds: `python experiments/eclipse_passes.py SOUND_DIR OUT_DIR`.
+
+## Speed
+
+One hour of real sound, from opening the file to all finds traced, took 63 s and now takes about 32 s on a 4-core Linux
+machine; the jet picture went from 10 to 2.7 s. The noise level is measured on many tiles at once, Fourier transforms
+use every core, and the signs of a cut are looked for side by side. Rounding differs, so pictures change by one shade in
+under 0.01% of pixels and traced pitches by less than 0.0001 Hz. The 17 finds and the cuts in that hour stayed the same.
