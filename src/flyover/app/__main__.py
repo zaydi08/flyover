@@ -4,6 +4,7 @@ python -m flyover.app                 the desktop app
 python -m flyover.app --dev [port]    the same screens in a browser on this computer
 python -m flyover.app --smoke [file]  open the window, walk a sample (and a file) through, and quit
 python -m flyover.app --search FILE   run one saved search without a window, print the answer, and quit
+python -m flyover.app --warm          compile the search ahead, as the window does when it opens, and quit
 """
 
 import base64
@@ -137,6 +138,11 @@ def main():
     args = sys.argv[1:]
     if args[:1] == ["--search"]:
         run_search(args[1])
+    elif args[:1] == ["--warm"]:
+        child = warm.start()
+        if child:
+            child.join()
+            sys.exit(child.exitcode)
     elif args[:1] == ["--dev"]:
         run_dev(int(args[1]) if len(args) > 1 else 8765)
     else:
