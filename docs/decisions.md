@@ -110,6 +110,31 @@ video, whose transcript Zayd supplied. The code and the scoring are our own.
 - **Next ideas:** check the shuffled copies in some way too, so that right places with luck of 2 to 6% can be told from
   chance.
 
+## A whole day over the whole US
+
+Timed on 4-core Linux, not a Mac, with the 11 passes found in one real hour and all flights of a 24-hour window
+(35 million track nodes). The answers are exactly those of the version before, here and in 42 searches on the building
+recordings. Those cover up to an hour of start times and hardly got faster (129 to 120 s in all).
+
+| | Before | After |
+|---|---|---|
+| Search, no shuffled copies (two runs) | 80, 84 s | 43, 44 s |
+| Search, 20 shuffled copies | 306 s | 164 s |
+| Memory while flights load, at most | 7.4 GB | 3.1 GB |
+| Memory while searching, 20 shuffled copies | 4.7 GB | 3.3 GB |
+
+Before and after were timed in turn, because the machine's speed drifts by a quarter between hours. Propeller planes
+were heard to 6 km. In one run each, 10 km took 43 s against 35 s for 6 km.
+
+- **A table of what a plane could be.** Whether a plane can be one of the heard passes depends only on its type,
+  distance and speed until the clock comes in. A table over those rules out most planes with one look.
+- **Only the start times that matter.** A day has about 2,000 steps of start time and a place has few planes, so
+  only steps where some plane lines up with some pass are looked at.
+- **Flights as stretches.** Each tile lists the aircraft that pass through as first and last node, not every node.
+- **Settling many places** (`settle.py`): the last step of `exact.py`, compiled. 1,000 places with 2 planes take 5 s.
+  It follows the pass that was matched. `exact.py` takes the closest point within 200 s, which for a circling plane can
+  be another pass (21 of 400 random places near real propeller planes and helicopters).
+
 ## M0 rules, fixed before the test run
 
 - Test days: 15 and 16 July 2026. Tuning and error model: 23 and 24 December 2026. No test-day result is used

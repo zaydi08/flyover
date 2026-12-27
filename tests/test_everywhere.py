@@ -20,8 +20,7 @@ def test_strips_cover_every_cell_once_and_match_direct_geometry():
     ground = np.full((ny, nx), 200.0)
     seen = {}
     for i in i0[:-1]:
-        out = np.empty((ny * nx, 5))
-        m = _strip(i, nd, n.track, la0, lo0, d, d, ny, nx, 6000.0, False, out, FLAT.args, ground)
+        out, m = _strip(i, nd, n.track, la0, lo0, d, d, ny, nx, 6000.0, np.empty((1, 5)), 0, ground)  # it must grow
         for row in out[:m]:
             assert int(row[0]) not in seen
             seen[int(row[0])] = row

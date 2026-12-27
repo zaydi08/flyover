@@ -173,8 +173,11 @@ def closest(i, lat0, lon0, h0, nd, track, walk):
 
 
 @njit(cache=True)
-def _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach, count, out, zargs, ground):
-    """Entries of one stretch: every cell of this tile whose closest approach falls on it."""
+def _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach, out, n, ground):
+    """Add one stretch's entries to `out` from row n: every cell of this tile whose closest approach falls on it.
+
+    Returns `out`, a longer one if it was full, and the next free row.
+    """
     t, lat, lon, z = nd[0], nd[1], nd[2], nd[3]
     j = i + 1
     k = np.cos(la0 + 0.5 * ny * dla)
@@ -187,9 +190,8 @@ def _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach, count, out, zargs, g
     dx, dy, dz = x1 - x0, y1 - y0, z[j] - z[i]
     dt = t[j] - t[i]
     speed = np.sqrt(dx * dx + dy * dy + dz * dz) / dt
-    n = 0
     if speed < 10:  # hovering or a stuck position: no closest point to speak of
-        return 0
+        return out, n
     r0 = max(int(np.ceil((min(y0, y1) - reach - oy) / gy)), 0)
     r1 = min(int(np.floor((max(y0, y1) + reach - oy) / gy)), ny - 1)
     for r in range(r0, r1 + 1):
@@ -206,6 +208,10 @@ def _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach, count, out, zargs, g
             else:
                 hi = min(hi, v / s)
         c0, c1 = max(int(np.ceil((lo - ox) / gx)), 0), min(int(np.floor((hi - ox) / gx)), nx - 1)
+        if n + nx > len(out):
+            more = np.empty((2 * len(out) + nx, 5))
+            more[:n] = out[:n]
+            out = more
         for c in range(c0, c1 + 1):
             x = ox + c * gx
             f0 = (x - x0) * ux0 + (y - y0) * uy0
@@ -215,11 +221,10 @@ def _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach, count, out, zargs, g
             d = np.sqrt((x0 + w * dx - x) ** 2 + (y0 + w * dy - y) ** 2 + h * h)
             if d > reach or h < 0:
                 continue
-            if not count:
-                out[n, 0], out[n, 1] = r * nx + c, t[i] + w * dt + d / C
-                out[n, 2], out[n, 3], out[n, 4] = d, speed, i
+            out[n, 0], out[n, 1] = r * nx + c, t[i] + w * dt + d / C
+            out[n, 2], out[n, 3], out[n, 4] = d, speed, i
             n += 1
-    return n
+    return out, n
 
 
 @njit(cache=True)
@@ -419,7 +424,7 @@ def _cell(arrival, miss, found, tca, times, need, best_s, cell, least, known, su
 
 
 @njit(cache=True, parallel=True)
-def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, sound, match, hear, prior,
+def sweep(tiles, first, flights, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, sound, match, hear, prior,
           t0, t1, length, gain, grid_m, quiet, keep, zargs, reach, floor):  # fmt: skip
     """Best score and start time per cell. Keeps the `keep` best cells per tile and set.
 
@@ -435,17 +440,13 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
         for r in range(ny):
             for c in range(nx):
                 ground[r, c] = elevation(np.degrees(la0 + (r + 0.5) * dla), np.degrees(lo0 + (c + 0.5) * dlo), *zargs)
-        none = np.empty((0, 5))
-        L = legs[first[q] : first[q + 1]]
+        E = np.empty((8 * ny * nx, 5))
         total = 0
-        for i in L:
-            total += _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach[cls[i]], True, none, zargs, ground)
+        for u in range(first[q], first[q + 1]):
+            for i in range(flights[u, 0], flights[u, 1]):
+                E, total = _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach[cls[i]], E, total, ground)
         if total == 0:
             continue
-        E = np.empty((total, 5))
-        a = 0
-        for i in L:
-            a += _strip(i, nd, track, la0, lo0, dla, dlo, ny, nx, reach[cls[i]], False, E[a:], zargs, ground)
         own = np.zeros(ny * nx + 1, np.int64)  # where each cell's entries start in `order`
         for i in range(total):
             own[int(E[i, 0]) + 1] += 1
@@ -657,30 +658,41 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
 
 
 @njit(cache=True)
-def _nearby(lat, lon, first, last, L, nd, cls, reach, room):
+def _nearby(lat, lon, first, last, flights, nd, cls, reach, room):
     """The stretches flown between two times that come within `room` metres of being heard here."""
-    keep = np.empty(len(L), np.int64)
+    t = nd[0]
+    keep = np.empty(256, np.int64)
     n = 0
     cl = np.cos(lat) * EARTH_R
-    for i in L:
-        if not first <= nd[0][i] <= last:
+    for u in range(len(flights)):
+        a, b = flights[u]
+        if t[b - 1] < first or t[a] > last:
             continue
-        far = reach[cls[i]] + room
-        if abs(nd[1][i] - lat) * EARTH_R <= far and abs(nd[2][i] - lon) * cl <= far:
-            keep[n] = i
-            n += 1
+        far = reach[cls[a]] + room
+        for i in range(a + _before(t[a:b], first), b):
+            if t[i] > last:
+                break
+            if abs(nd[1][i] - lat) * EARTH_R <= far and abs(nd[2][i] - lon) * cl <= far:
+                if n == len(keep):
+                    keep = np.concatenate((keep, np.empty(n, np.int64)))
+                keep[n] = i
+                n += 1
     return keep[:n]
 
 
 @njit(cache=True, parallel=True)
-def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs, grid_m):  # fmt: skip # noqa: E501
-    """Polish starting points (start, lat, lon). Rows out: ln score, silence, lat, lon, start, cov (6), then nodes."""
+def refine(rows, near, flights, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs, grid_m):  # fmt: skip # noqa: E501
+    """Polish starting points (start, lat, lon). Rows out: ln score, silence, lat, lon, start, cov (6), then nodes.
+
+    flights: stretches flown around each tile, from _assign(). near: where those of each point begin and end.
+    """
     m = len(obs)
     out = np.full((len(rows), 11 + m), -np.inf)
     for q in prange(len(rows)):
         s, lat, lon = rows[q]
         # Only planes that can matter wherever this row can move: 3 times 6 steps of up to 600 m and 8 s.
-        L = _nearby(lat, lon, s - 210, s + length + 180, legs[near[q, 0] : near[q, 1]], nd, cls, reach, 12000.0)
+        a, b = near[q]
+        L = _nearby(lat, lon, s - 210, s + length + 180, flights[a:b], nd, cls, reach, 12000.0)
         args = (L, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs)
         best = -np.inf
         total, silent, who = judge(lat, lon, s, *args)
@@ -706,8 +718,12 @@ def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, 
 
 
 @njit(cache=True)
-def _assign(tiles, size, legs, nd, cls, reach, margin_lat):
-    """For each tile, the stretches that can reach into it, as (first, legs)."""
+def _assign(tiles, size, legs, nd, track, cls, reach, margin_lat):
+    """For each tile, the stretches that can reach into it: (first, flights).
+
+    flights[first[q] : first[q + 1]] are those of tile q, a row per aircraft passing through: its first node and the
+    one after its last.
+    """
     n = len(tiles)
     row = np.floor((nd[1][legs] - margin_lat) / size).astype(np.int64)
     south, north = tiles[:, 0].min() - 2 * size, tiles[:, 0].max() + 3 * size
@@ -719,10 +735,11 @@ def _assign(tiles, size, legs, nd, cls, reach, margin_lat):
         lookup[at_row[q], at_col[q] - col0] = q
     count = np.zeros(n + 1, np.int64)
     for turn in range(2):
+        latest = np.full(n, -2)
         if turn:
             first = np.cumsum(count)
             fill = first[:-1].copy()
-            out = np.empty(first[-1], np.int64)
+            out = np.empty((first[-1], 2), np.int64)
         for u in range(len(legs)):
             i = legs[u]
             far = (reach[cls[i]] + 300.0) / EARTH_R
@@ -738,11 +755,15 @@ def _assign(tiles, size, legs, nd, cls, reach, margin_lat):
                     q = lookup[a, b]
                     if q < 0:
                         continue
+                    if latest[q] != i - 1 or track[i] != track[i - 1]:
+                        if turn:
+                            out[fill[q], 0] = i
+                            fill[q] += 1
+                        else:
+                            count[q + 1] += 1
                     if turn:
-                        out[fill[q]] = i
-                        fill[q] += 1
-                    else:
-                        count[q + 1] += 1
+                        out[fill[q] - 1, 1] = i + 1
+                    latest[q] = i
     return first, out
 
 
@@ -751,8 +772,11 @@ class Sky:
 
     def __init__(self, nodes, terrain):
         self.nodes, self.terrain = nodes, terrain
-        self.cls = np.array([KINDS[c] for c in nodes.kind], np.int64)[nodes.track]
-        self.floor = terrain(np.degrees(nodes.lat), np.degrees(nodes.lon))
+        self.cls = np.array([KINDS[c] for c in nodes.kind], np.int8)[nodes.track]
+        self.floor = np.empty(len(nodes), np.float32)
+        for a in range(0, len(nodes), 1_000_000):  # a part at a time, to keep memory low
+            b = a + 1_000_000
+            self.floor[a:b] = terrain(np.degrees(nodes.lat[a:b]), np.degrees(nodes.lon[a:b]))
 
     def _tiles(self, where, size):
         """Corners of the tiles that hold any allowed place."""
@@ -816,7 +840,7 @@ class Sky:
             if near is not None:
                 box = [np.abs(n.lat[legs] - x[0]) * EARTH_R < 2 * ZOOM + 30000 for x in near]
                 mine = legs[np.any(box, 0)]
-            first, own = _assign(tiles, size, mine, nd, self.cls, REACH, float(tiles[:, 0].min()))
+            first, own = _assign(tiles, size, mine, nd, n.track, self.cls, REACH, float(tiles[:, 0].min()))
             top = []
             most = np.array([polish if u == 0 else max(polish // 5, 50) for u in which])
             best = [np.empty(0)] * len(which)  # the scores that would be refined if the scan ended here
@@ -847,8 +871,8 @@ class Sky:
                 reach = np.c_[first[tile[o]], first[tile[o] + 1]]
                 nd_, track_, cls_, _, *model = common
                 out.append(
-                    refine(t[o, 1:4], reach, own, nd_, track_, cls_, sets[u], info, *model, length, half, GAINS, quiet,
-                           REACH, self.terrain.args, grid_m)
+                    refine(t[o, 1:4], reach, own, nd_, track_, cls_, sets[u], info, *model, length, half, GAINS,
+                           quiet, REACH, self.terrain.args, grid_m)
                 )  # fmt: skip
             return out
 
