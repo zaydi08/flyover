@@ -4,8 +4,8 @@
 
 passes: one JSON of measured flyovers per recording (sound only), and split.json. The true places are read here to
 make the "within 50 km" hint and to score the answer. The search itself is never given them.
---sound DIR also checks the best places against the sound itself (exact.py), as the app does. DIR holds the hours of
-sound that eclipse_passes.py listened to. --join treats all hours of one recording as one long recording.
+--sound DIR also traces the tones and listens for every plane around the best places, as the app does. DIR holds
+the hours of sound that eclipse_passes.py listened to. --join treats all hours of one recording as one long recording.
 --shift moves every recording by whole hours, so that nothing can truly match: any place named then is wrong.
 """
 
@@ -19,8 +19,8 @@ from pathlib import Path
 
 import numpy as np
 
-from flyover import exact
 from flyover.api import us_grid
+from flyover.audio.line import trace
 from flyover.audio.measure import to_pass
 from flyover.audio.together import pack, tone_map
 from flyover.everywhere import Pass, Sky, verdict
@@ -46,7 +46,7 @@ def join(paths):
 
 
 def tones(paths, length):
-    """The sound as exact.check() wants it."""
+    """The sound as the search wants it."""
     x = np.concatenate([np.load(p, mmap_mode="r")[: int(length / len(paths) * 12000)] for p in paths])
     return pack(tone_map(np.asarray(x, np.float32), 12000))
 
@@ -110,6 +110,8 @@ def main():
             continue
         start, length, passes, audible = read(join(files))
         z = tones([a.sound / f"{f.stem}.npy" for f in files], length) if a.sound else None
+        if z is not None:
+            passes = trace(passes, z)[0]
         la, lo = np.radians(truth[rec])
         for shift in a.shift:
             # the runs with --sound also move the middle of the 50 km circle for every shift
@@ -130,9 +132,8 @@ def main():
                         a.shuffles,
                         audible=audible if a.audible else None,
                         quiet=a.quiet,
+                        tones=z,
                     )
-                    if z is not None:
-                        exact.check(got, passes, sky.nodes, terrain, z, minutes * 60)
                     v = verdict(got)
                     km = np.array([distance(x.lat, x.lon, la, lo) / 1000 for x in got.spots])
                     share = np.array([x.mass for x in got.spots])

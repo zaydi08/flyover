@@ -11,9 +11,8 @@ from __future__ import annotations
 import numpy as np
 from numba import njit, prange
 
-from .everywhere import passing
+from .along import CRUISE, ROWS, away, collect, curve, nearest, paths, stretch
 from .audio.together import LOG_STEP, REACH_S, REACH_TAU, STEP_S
-from .settle import CRUISE, ROWS, _closest, _curve, _far, _paths, _sound, _stretch
 from .terrain import elevation
 from .tracks import EARTH_R
 
@@ -35,7 +34,7 @@ TAIL = 0.25  # share of the comparison taken as the tail that is drawn on beyond
 
 @njit(cache=True)
 def _above(sound, x):
-    """ln of the chance of this much sound. x: what the curve collects at other moments, sorted. Its tail is drawn on."""
+    """ln of the chance of this much sound. x: what the curve collects at other moments, sorted."""
     n = len(x)
     k = int(n * (1 - TAIL))
     if sound <= x[k]:
@@ -47,9 +46,9 @@ def _above(sound, x):
 def _best(z, r0, count, shift, gain, tau):
     """Sound along a curve. Close planes change pitch fast, so half a second to either side is tried as well."""
     last = z.shape[1] - 1
-    top = _sound(z, r0, count, shift, gain, 0, last)
+    top = collect(z, r0, count, shift, gain, 0, last)
     if tau < 25:
-        top = max(top, _sound(z, r0 - 1, count, shift, gain, 0, last), _sound(z, r0 + 1, count, shift, gain, 0, last))
+        top = max(top, collect(z, r0 - 1, count, shift, gain, 0, last), collect(z, r0 + 1, count, shift, gain, 0, last))
     return top
 
 
@@ -87,14 +86,14 @@ def _listen(z, first, path, zargs, places, who, chance):
         for j in range(m):
             if who[q, j] < 0:
                 break
-            line = _stretch(who[q, j], first, path, lat, lon, ground)
+            line = stretch(who[q, j], first, path, lat, lon, ground)
             if not len(line[0]):
                 continue
-            k = _closest(line, 0.0, 0.0)
+            k = nearest(line, 0.0, 0.0)
             if k < 0:
                 continue
-            far = _far(line, k, 0.0, 0.0)
-            r0, count = _curve(line, start, 0.0, 0.0, shift, gain)
+            far = away(line, k, 0.0, 0.0)
+            r0, count = curve(line, start, 0.0, 0.0, shift, gain)
             if count < 8 or r0 < 0 or r0 + count > len(z):
                 continue
             v = np.sqrt((line[1][k + 1] - line[1][k - 1]) ** 2 + (line[2][k + 1] - line[2][k - 1]) ** 2)
@@ -107,7 +106,7 @@ def _listen(z, first, path, zargs, places, who, chance):
     return out
 
 
-def _near(places, nodes, legs, reach, length):
+def near(places, nodes, legs, reach, length):
     """The stretches of track around each place while it was recorded, as (first, legs)."""
     cell = reach / EARTH_R  # radians, north to south; wider from west to east
     wide = cell / np.cos(np.abs(places[:, 0]).max(initial=0.0))
@@ -127,19 +126,16 @@ def _near(places, nodes, legs, reach, length):
     return np.array(first), np.concatenate(own) if own else np.empty(0, np.int64)
 
 
-def listen(z, chance, nodes, cls, legs, zargs, places, length):
-    """What is heard of every plane around each place (lat, lon, start). chance: by_chance() of this recording.
+def listen(z, chance, nodes, zargs, places, who):
+    """What is heard of the planes around each place (lat, lon, start).
 
-    Returns who (n, MOST), the node of each plane's closest point or -1, and heard (n, MOST, 5): when it is closest,
-    how far and how high it is then, the sound along its curve, and ln of the chance of that much sound.
+    chance: by_chance() of this recording. who: (n, m) node of each plane's closest point, -1 for none.
+    Returns (n, m, 5): when each plane is closest, how far and how high it is then, the sound along its curve, and ln
+    of the chance of that much sound. nan if its curve isn't wholly in the recording.
     """
-    nd = (nodes.t, nodes.lat, nodes.lon, nodes.z)
-    places = np.asarray(places, float).reshape(-1, 3)
-    first, own = _near(places, nodes, legs, REACH, length)
-    who = passing(places, first, own, nd, nodes.track, cls, np.full(4, REACH), float(length), zargs, MOST)
     n = nodes
-    first, path = _paths(who, n.t, n.lat, n.lon, n.z, n.vx, n.vy, n.vz, np.asarray(n.track))
-    return who, _listen(np.ascontiguousarray(z, np.int8), first, path, zargs, places, who, chance)
+    first, path = paths(who, n.t, n.lat, n.lon, n.z, n.vx, n.vy, n.vz, np.asarray(n.track))
+    return _listen(np.ascontiguousarray(z, np.int8), first, path, zargs, places, who, chance)
 
 
 def evidence(who, heard, cls, matched):

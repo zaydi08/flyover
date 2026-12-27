@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from numba import njit, prange
 
-from . import curves
+from . import curves, listen
 from .places import distance
 from .terrain import elevation
 from .tracks import EARTH_R, MAX_GAP
@@ -53,10 +53,9 @@ TIME_SD = 1.0  # s, wind and timing errors on each closest approach
 WIDE_POLISH = 5e-8  # best cells of the coarse grid looked at closely, per m2: 20,000 for California, 200,000 for the US
 # what a match needs before a place is named
 MAX_LUCK, MIN_PLANES, MAX_RADIUS = 0.01, 3, 10e3
-# Once the sound itself was checked against the planes' exact paths, two planes are enough if the score is high. In
-# clips and whole hours of the tuning recordings, no wrong day scored over 4.1 and one near miss, 6.5 km off with two
-# planes, scored 8.2 but failed on luck.
-CHECKED_SCORE = {1: 9.0, 2: 7.0, 3: 6.0}  # planes matched: score needed
+# With the sound of every plane around taken into account, fewer matched planes are enough if the score is high. On the
+# building recordings no wrong day scored over 5, and no wrong place on the right day over 8.
+CHECKED_SCORE = {1: 10.0, 2: 9.0, 3: 7.0}  # planes matched: score needed
 FINE_GRID, ZOOM, ZOOM_PLACES = 400.0, 8e3, 3  # m, m around each, places looked at again after a coarse search
 SCATTER = 389  # a prime above any tile's cells per side: steps through all cells in a scattered order
 BOX_D, BOX_V, LN_V0, BOXES_V = 50.0, 0.05, 2.2, 90  # table of _possible(): m, ln(m/s), first ln(m/s), how many
@@ -97,7 +96,7 @@ class Found:
     score: float  # ln of the average score over the hints: how much better than "nothing matches anywhere"
     shuffled: list = field(default_factory=list)
     nothing: float = 1.0  # probability left on "no place explains this"
-    checked: float | None = None  # the score after exact.py compared the best spots with the sound
+    checked: float | None = None  # the score, if every plane around the best places was listened for
 
 
 def arrays(passes, length):
@@ -980,7 +979,11 @@ class Sky:
         _, first, group = np.unique(key.astype(np.int64), axis=0, return_index=True, return_inverse=True)
         best = np.argsort(first)[:most]
         pick = first[best]
-        who, heard = listen.listen(tones, by_chance, self.nodes, self.cls, legs, self.terrain.args, r[pick, 2:5], length)
+        n, places, zargs = self.nodes, r[pick, 2:5], self.terrain.args
+        first, own = listen.near(places, n, legs, listen.REACH, length)
+        nd, reach = (n.t, n.lat, n.lon, n.z), np.full(4, listen.REACH)
+        who = passing(places, first, own, nd, n.track, self.cls, reach, float(length), zargs, listen.MOST)
+        heard = listen.listen(tones, by_chance, n, zargs, places, who)
         for q, g in enumerate(best):
             same = np.flatnonzero(group.ravel() == g)
             nodes = r[same, 11:].astype(np.int64)
@@ -1071,6 +1074,3 @@ def from_event(e, sounds="propeller"):
     m = np.array([[1, 0, 0], [0, -1 / e.v, 1], [0, 1 / e.v, 0]])
     c = m @ straight_pass_error(e) @ m.T
     return Pass(e.tca, c[0, 0] ** 0.5, float(np.log(e.d / e.v)), c[1, 1] ** 0.5, sounds, float(np.log(e.v)), c)
-
-
-from . import listen  # noqa: E402  (it uses passing() from above)

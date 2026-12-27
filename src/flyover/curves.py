@@ -14,7 +14,9 @@ from .terrain import elevation
 from .tracks import EARTH_R, MAX_GAP
 
 C = 340.0
-MODEL_SD = np.array([0.003, 0.007])  # propeller planes and jets, ln pitch: wind, position errors and what else the recorded path doesn't tell
+MODEL_SD = np.array(
+    [0.003, 0.007]
+)  # propeller planes and jets, ln pitch: wind, position errors and what else the recorded path doesn't tell
 BAD = np.array([0.008, 0.014])  # rms in ln pitch over which a line is left out
 # How well lines fit at true places of the building recordings, for propeller planes and jets: middle and spread of
 # ln(rms), and the share that fits like that at all. At false places a first line fits about as often, because the
@@ -66,9 +68,7 @@ def heard(times, node, nd, vel, track, lat0, lon0, h0, out):
             delay = np.sqrt(x * x + y * y + h * h) / C
         ok, rate = False, 0.0
         for _ in range(12):
-            i, ok, x, y, h, u, v, w = _state(
-                times[k] - delay, i, t, lat, lon, z, vx, vy, vz, track, lat0, lon0, h0, cl
-            )
+            i, ok, x, y, h, u, v, w = _state(times[k] - delay, i, t, lat, lon, z, vx, vy, vz, track, lat0, lon0, h0, cl)
             r = np.sqrt(x * x + y * y + h * h) + 1e-3
             rate = min(max((x * u + y * v + h * w) / r / C, -0.8), 0.8)
             off = r / C - delay
@@ -208,7 +208,18 @@ def weigh(rows, lines, n, jet, nodes, zargs, half):
         return rows
     nd = (nodes.t, nodes.lat, nodes.lon, nodes.z)
     vel = tuple(np.asarray(v, np.float64) for v in (nodes.vx, nodes.vy, nodes.vz))
-    o = settle_all(rows[good, 2:5], who[good], lines, n, nd, vel, nodes.track, zargs, max(min(half, ROOM_S), 0.5), BAD[jet.astype(int)])
+    o = settle_all(
+        rows[good, 2:5],
+        who[good],
+        lines,
+        n,
+        nd,
+        vel,
+        nodes.track,
+        zargs,
+        max(min(half, ROOM_S), 0.5),
+        BAD[jet.astype(int)],
+    )
     says = belief(o[:, 9 : 9 + m], o[:, 9 + m :], jet)
     out = rows.copy()
     c, d = rows[good, 5:11], o[:, 3:9]

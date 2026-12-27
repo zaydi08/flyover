@@ -72,7 +72,11 @@ def follow(z, time, v, tau, f0=None, turns=3) -> Line | None:
     """The tone of a pass found at `time` with this speed and distance / speed. z: tone_map(), not packed."""
     for _ in range(turns):
         score = _along(z, time, v, tau)[0]
-        near = score if f0 is None else np.where(np.abs(np.arange(len(score)) - np.log(f0 / FMIN) / LOG_STEP) < 6, score, 0)
+        near = (
+            score
+            if f0 is None
+            else np.where(np.abs(np.arange(len(score)) - np.log(f0 / FMIN) / LOG_STEP) < 6, score, 0)
+        )
         tones = _peaks(near if f0 is not None and near.max() > 3 else score)
         tones = tones[np.argsort(-score[tones])][:6]
         tones = tones[score[tones] > max(3.0, 0.3 * score[tones].max(initial=0))]
@@ -111,7 +115,9 @@ def follow(z, time, v, tau, f0=None, turns=3) -> Line | None:
         inner = np.clip(path, 1, len(off) - 2)
         lo, mid, hi = gain[k, inner - 1], gain[k, inner], gain[k, inner + 1]
         bend = lo - 2 * mid + hi
-        fine = np.where((bend < -1e-6) & (path == inner), np.clip(0.5 * (lo - hi) / np.where(bend < -1e-6, bend, -1), -0.5, 0.5), 0)
+        fine = np.where(
+            (bend < -1e-6) & (path == inner), np.clip(0.5 * (lo - hi) / np.where(bend < -1e-6, bend, -1), -0.5, 0.5), 0
+        )
         ok = (here > CLEAR) & (path > 0) & (path < len(off) - 1)
         if ok.sum() < MIN_POINTS:
             return None
@@ -128,32 +134,29 @@ def follow(z, time, v, tau, f0=None, turns=3) -> Line | None:
 def trace(passes, z):
     """The passes with their traced lines and what those say about time, distance and speed. z: packed tone map.
 
-    Finds that turn out to be the same plane, such as one of its overtones, become one.
+    Finds that turn out to be the same plane, such as one of its overtones, become one. Returns the passes that are
+    left, in order of time, and which of the given ones they were.
     """
     z = np.asarray(z, np.float32) / PACKED
     clear, other = [], []
-    for p in passes:
+    for i, p in enumerate(passes):
         q = None if p.ln_v is None else follow(z, p.tca, np.exp(p.ln_v), np.exp(p.ln_tau))
-        if q is not None and abs(q.time_s - p.tca) <= max(12.0, 0.8 * np.exp(p.ln_tau)):
-            clear.append((p, q))
-        else:
-            other.append((p, q))
-    kept = []
+        near = q is not None and abs(q.time_s - p.tca) <= max(12.0, 0.8 * np.exp(p.ln_tau))
+        (clear if near else other).append((i, p, q))
+    lines, out = [], []
 
     def known(q):
-        return any(abs(k.time_s - q.time_s) < 0.35 * max(k.tau, q.tau) for _, k in kept)
+        return any(abs(k.time_s - q.time_s) < 0.35 * max(k.tau, q.tau) for k in lines)
 
-    for p, q in sorted(clear, key=lambda x: -len(x[1].t)):
-        if not known(q):
-            kept.append((p, q))
-    out = [
-        replace(
-            p, tca=q.time_s, tca_sd=float(q.cov[0, 0] ** 0.5), ln_tau=float(np.log(q.tau)),
-            ln_tau_sd=float(q.cov[1, 1] ** 0.5), ln_v=float(np.log(q.speed)), cov=q.cov, line=(q.t, q.y, q.sd),
-        )
-        for p, q in kept
-    ]  # fmt: skip
-    for p, q in other:
+    for i, p, q in sorted(clear, key=lambda x: -len(x[2].t)):
+        if known(q):
+            continue
+        lines.append(q)
+        found = dict(tca=q.time_s, ln_tau=float(np.log(q.tau)), ln_v=float(np.log(q.speed)), cov=q.cov)
+        sd = np.sqrt(np.diag(q.cov))
+        out.append((replace(p, tca_sd=float(sd[0]), ln_tau_sd=float(sd[1]), line=(q.t, q.y, q.sd), **found), i))
+    for i, p, q in other:
         if q is None or not known(q):
-            out.append(p if p.ln_v is None else replace(p, confidence=UNTRACED))
-    return sorted(out, key=lambda p: p.tca)
+            out.append((p if p.ln_v is None else replace(p, confidence=UNTRACED), i))
+    out.sort(key=lambda x: x[0].tca)
+    return [p for p, _ in out], [i for _, i in out]
