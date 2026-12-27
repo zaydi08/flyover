@@ -55,6 +55,8 @@ MAX_LUCK, MIN_PLANES, MAX_RADIUS = 0.01, 3, 10e3
 # planes, scored 8.2 but failed on luck.
 CHECKED_SCORE = {2: 6.0, 3: 5.0}  # planes matched: score needed
 FINE_GRID, ZOOM, ZOOM_PLACES = 400.0, 8e3, 3  # m, m around each, places looked at again after a coarse search
+SCATTER = 389  # a prime above any tile's cells per side: steps through all cells in a scattered order
+BOX_D, BOX_V, LN_V0, BOXES_V = 50.0, 0.05, 2.2, 90  # table of _possible(): m, ln(m/s), first ln(m/s), how many
 FLOOR_SD = 100.0  # m, error of any spot that the model doesn't know about
 TAU_SD = 0.15  # and on ln(distance / speed)
 
@@ -237,78 +239,153 @@ def _fit(late, ln_tau, ln_v, j, obs, info, ln, sound, match, k, soft):
 
 
 @njit(cache=True)
-def _pairs(E, cls, obs, info, ln, sound, match, hear, gain, grid_m, quiet):
-    """What one cell's entries (arrival, distance, speed) say about each pass if the start time lines the two up.
+def _possible(obs, info, ln, sound, match, hear, gain, grid_m, quiet, reach):
+    """Which passes a plane could be, by class, distance and speed, as bits: a table that rules most planes out at once.
 
-    This doesn't depend on when the passes were heard, so all the shuffled copies share it. Returns the running
-    total of the cost of silence, then entry, pass and gain of each pair worth having, and the most they can add up to.
+    Each box of the table allows a pass if any distance and speed in it might gain 0.3, so it never rules out too much.
     """
-    n, m = len(E), len(obs)
+    m = len(obs)
     pmax, mid = hear
-    miss = np.empty(n + 1)
-    miss[0] = 0.0
-    entry, heard, gains = np.empty(n * m, np.int64), np.empty(n * m, np.int64), np.empty(n * m)
-    best = np.zeros(m)
-    q = 0
-    for i in range(n):
-        p = p_hear(E[i, 1], cls[i], gain, pmax, mid)
-        silent = quiet * np.log(1 - p)
-        miss[i + 1] = miss[i] + silent
-        lp, ln_tau, ln_v = np.log(p) - silent, np.log(E[i, 1] / E[i, 2]), np.log(E[i, 2])
-        blur = (0.35 * grid_m / E[i, 1]) ** 2
-        for j in range(m):
-            soft = 1 + blur * info[j, 1, 1]
-            g = _fit(0.0, ln_tau, ln_v, j, obs, info, ln, sound, match, cls[i], soft) + lp
-            if g >= 0.3:
-                entry[q], heard[q], gains[q] = i, j, g
-                best[j] = max(best[j], g)
-                q += 1
-    return miss, entry[:q], heard[:q], gains[:q], best.sum()
-
-
-@njit(cache=True)
-def _least_silence(arrival, miss, t0, t1, length, wide):
-    """For each two neighbouring steps of start time, the cost of silence that any start in them has at least."""
-    out = np.empty(int((t1 - t0) / wide) + 2)
-    a = b = 0
-    for i in range(len(out)):  # step 0 lies before t0
-        first, last = t0 + (i - 1) * wide, t0 + (i + 1) * wide
-        while a < len(arrival) and arrival[a] < last + 5:
-            a += 1
-        while b < len(arrival) and arrival[b] < first + length - 5:
-            b += 1
-        out[i] = miss[max(a, b)] - miss[a]
+    out = np.zeros((len(pmax), int(reach.max() / BOX_D) + 1, BOXES_V), np.int64)
+    for k in range(len(pmax)):
+        for a in range(out.shape[1]):
+            d0, d1 = max(a * BOX_D, 1.0), (a + 1) * BOX_D
+            p = p_hear(d0, k, gain, pmax, mid)  # the nearest is the loudest
+            loud = np.log(p) - quiet * np.log(1 - p)
+            blur = (0.35 * grid_m / d0) ** 2
+            for b in range(BOXES_V):
+                v0, v1 = LN_V0 + b * BOX_V, LN_V0 + (b + 1) * BOX_V
+                t0, t1 = np.log(d0) - v1, np.log(d1) - v0
+                for j in range(m):
+                    w = info[j]
+                    x0, x1, y0, y1 = t0 - obs[j, 1], t1 - obs[j, 1], v0 - obs[j, 2], v1 - obs[j, 2]
+                    q = _least_in_box(w[1, 1], w[1, 2], w[2, 2], x0, x1, y0, y1)
+                    if ln[j] + match[sound[j], k] - 0.5 * q / (1 + blur * w[1, 1]) + loud >= 0.299:
+                        out[k, a, b] |= 1 << min(j, 62)
     return out
 
 
 @njit(cache=True)
-def _cell(arrival, miss, least, entry, heard, gains, tca, t0, t1, length, tol, need, best_s):
-    """Best score over the start times of one cell, or -inf if none beats `need`."""
+def _least_in_box(A, B, D, x0, x1, y0, y1):
+    """Least of A x^2 + 2 B x y + D y^2 for x0 <= x <= x1 and y0 <= y <= y1."""
+    if x0 <= 0 <= x1 and y0 <= 0 <= y1:
+        return 0.0
+    least = np.inf
+    for x in (x0, x1):
+        y = min(max(-B * x / D, y0), y1) if D > 0 else y0
+        least = min(least, A * x * x + 2 * B * x * y + D * y * y)
+    for y in (y0, y1):
+        x = min(max(-B * y / A, x0), x1) if A > 0 else x0
+        least = min(least, A * x * x + 2 * B * x * y + D * y * y)
+    return max(least, 0.0)
+
+
+@njit(cache=True)
+def _pairs(E, cls, obs, info, ln, sound, match, hear, gain, grid_m, quiet, possible, room):
+    """What one cell's entries (arrival, distance, speed) say about each pass if the start time lines the two up.
+
+    This doesn't depend on when the passes were heard, so all the shuffled copies share it. Fills `room` with the
+    running total of the cost of silence, then entry, pass and gain of each pair worth having. Returns how many pairs,
+    and the most they can add up to.
+    """
+    n, m = len(E), len(obs)
+    pmax, mid = hear
+    miss, entry, heard, gains = room
+    miss[0] = 0.0
+    best = np.zeros(m)
+    q = 0
+    for i in range(n):
+        k, d, v = cls[i], E[i, 1], E[i, 2]
+        p = p_hear(d, k, gain, pmax, mid)
+        silent = quiet * np.log(1 - p)
+        miss[i + 1] = miss[i] + silent
+        ln_v = np.log(v)
+        bits = possible[k, int(d / BOX_D), min(max(int((ln_v - LN_V0) / BOX_V), 0), BOXES_V - 1)]
+        if bits == 0:
+            continue
+        lp, ln_tau = np.log(p) - silent, np.log(d / v)
+        blur = (0.35 * grid_m / d) ** 2
+        for j in range(m):
+            if not bits >> min(j, 62) & 1:
+                continue
+            soft = 1 + blur * info[j, 1, 1]
+            g = _fit(0.0, ln_tau, ln_v, j, obs, info, ln, sound, match, k, soft) + lp
+            if g >= 0.3:
+                entry[q], heard[q], gains[q] = i, j, g
+                best[j] = max(best[j], g)
+                q += 1
+    return q, best.sum()
+
+
+@njit(cache=True)
+def _before(x, limit):
+    """How many of the sorted values x are below `limit`. np.searchsorted takes many times longer for one value."""
+    a, b = 0, len(x)
+    while a < b:
+        mid = (a + b) >> 1
+        if x[mid] < limit:
+            a = mid + 1
+        else:
+            b = mid
+    return a
+
+
+@njit(cache=True)
+def _least_silence(arrival, miss, first, last, length):
+    """The cost of silence that any start time between `first` and `last` has at least."""
+    a, b = _before(arrival, last + 5), _before(arrival, first + length - 5)
+    return miss[max(a, b)] - miss[a]
+
+
+@njit(cache=True)
+def _cell(arrival, miss, found, tca, times, need, best_s, cell, least, known, sums, open_, start, step, use):
+    """Best score over the start times of one cell, or -inf if none beats `need`.
+
+    found: each pair's entry, pass, gain and arrival. least, known: the least cost of silence at
+    each step of start time, and the cell it was worked out for. sums, open_: zeros, one per step, and left so.
+    start, step, use: room for a value per pair.
+    """
+    entry, heard, gains, lands = found
+    t0, t1, length, tol = times
     wide = 6 * tol
     # Every start time at which some pass would line up with some plane, and the gains there, added up in steps
-    # as wide as the stretch that is looked at together. Two neighbouring steps hold any such stretch.
-    start, step = np.empty(len(entry)), np.zeros(len(entry), np.int64)
-    sums = np.zeros(len(least) + 1)
-    for r in range(len(entry)):
-        s = arrival[entry[r]] - tca[heard[r]]
-        if t0 <= s <= t1:
-            start[r], step[r] = s, int((s - t0) / wide) + 1
-            sums[step[r]] += gains[r]
-    open_ = np.zeros(len(sums), np.bool_)
-    some = False
-    for a in range(len(least)):
-        if sums[a] + sums[a + 1] + least[a] + 1e-6 >= need:
-            open_[a] = open_[a + 1] = some = True
-    if not some:
-        return -np.inf
-    use = np.empty(len(entry), np.int64)
+    # as wide as the stretch that is looked at together. Two neighbouring steps hold any such stretch. Only the
+    # steps with a gain are looked at: a day has thousands, and a place few planes.
+    n = len(entry)
+    per = 1 / wide
+    for r in range(n):
+        start[r] = lands[r] - tca[heard[r]]
+        step[r] = int((start[r] - t0) * per) + 1 if t0 <= start[r] <= t1 else 0
+        sums[step[r]] += gains[r]
+    sums[0] = 0.0
     q = 0
-    for r in range(len(entry)):
-        if step[r] and open_[step[r]]:
+    for r in range(n):
+        a = step[r]
+        if a and sums[a] + max(sums[a - 1], sums[a + 1]) + 1e-6 >= need:
             use[q] = r
             q += 1
-    if q == 0:
+    some = False
+    for u in range(q):  # few get here, so this may take longer: also count the cost of silence
+        for a in (step[use[u]] - 1, step[use[u]]):
+            most = sums[a] + sums[a + 1] + 1e-6
+            if most >= need and not (open_[a] and open_[a + 1]):
+                if known[a] != cell:
+                    first = t0 + (a - 1) * wide
+                    least[a], known[a] = _least_silence(arrival, miss, first, first + 2 * wide, length), cell
+                if most + least[a] >= need:
+                    open_[a] = open_[a + 1] = some = True
+    for r in range(n):
+        sums[step[r]] = 0.0
+    if not some:
         return -np.inf
+    w = 0
+    for u in range(q):
+        if open_[step[use[u]]]:
+            use[w] = use[u]
+            w += 1
+    for u in range(q):
+        open_[step[use[u]] - 1 : step[use[u]] + 2] = 0
+    q = w
     use = use[:q][np.argsort(start[use[:q]])]
     top = -np.inf
     each = np.zeros(len(tca))
@@ -333,7 +410,7 @@ def _cell(arrival, miss, least, entry, heard, gains, tca, t0, t1, length, tol, n
         tot = each.sum()
         if tot <= top:
             continue
-        i0, i1 = np.searchsorted(arrival, s + 5), np.searchsorted(arrival, s + length - 5)
+        i0, i1 = _before(arrival, s + 5), _before(arrival, s + length - 5)
         tot += miss[max(i1, i0)] - miss[i0]
         if tot > top + 1e-9:  # two passes score the same from either side: take the earlier start, not rounding's pick
             top = tot
@@ -351,6 +428,7 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
     """
     n_sets = len(sets)
     out = np.full((len(tiles), n_sets, keep, 4), -np.inf)
+    possible = _possible(sets[0], info, ln, sound, match, hear, gain, grid_m, quiet, reach)
     for q in prange(len(tiles)):
         la0, lo0 = tiles[q]
         ground = np.empty((ny, nx))
@@ -377,9 +455,24 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
             cell = int(E[i, 0])
             order[fill[cell]] = i
             fill[cell] += 1
+        busy = 0
+        for cell in range(ny * nx):
+            busy = max(busy, own[cell + 1] - own[cell])
+        pairs = busy * len(info)
+        miss = np.empty(busy + 1)
+        entry, heard, gains = np.empty(pairs, np.int64), np.empty(pairs, np.int64), np.empty(pairs)
+        room = (miss, entry, heard, gains)
         best_s = np.zeros(1)
         tol = 2.0 + 0.35 * grid_m * (1 / 90.0 + 1 / C)
-        for cell in range(ny * nx):
+        steps = int((t1 - t0) / (6 * tol)) + 4
+        work = (
+            np.empty(steps), np.full(steps, -1), np.zeros(steps), np.zeros(steps, np.bool_),
+            np.empty(pairs), np.empty(pairs, np.int64), np.empty(pairs, np.int64),
+        )  # fmt: skip
+        times = (t0, t1, length, tol)
+        # Neighbours score alike. Cells from all over the tile set a high mark early, which the rest must beat.
+        for turn in range(ny * nx):
+            cell = turn * SCATTER % (ny * nx)
             a, b = own[cell], own[cell + 1]
             p = prior[q, cell]
             if b > a and p > -1e300:
@@ -403,26 +496,25 @@ def sweep(tiles, first, legs, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, 
                         n += 1
                     elif E[i, 2] < F[same, 1]:
                         F[same, 1:3] = E[i, 2:4]  # keeps the earlier arrival, so entries stay in order
-                miss, entry, heard, gains, most = _pairs(
-                    F[:n], k[:n], sets[0], info, ln, sound, match, hear, gain, grid_m, quiet
+                w, most = _pairs(
+                    F[:n], k[:n], sets[0], info, ln, sound, match, hear, gain, grid_m, quiet, possible, room
                 )  # fmt: skip
-                arrival = F[:n, 0].copy()
-                least = _least_silence(arrival, miss, t0, t1, length, 6 * tol)
+                if w == 0:
+                    continue
+                arrival, found = F[:n, 0].copy(), (entry[:w], heard[:w], gains[:w], F[entry[:w], 0])
                 for u in range(n_sets):
                     need = max(out[q, u, keep - 1, 0], floor[u]) - p
                     if most == 0 or most + 1e-6 < need:  # can't reach the best cells already found
                         continue
-                    s = p + _cell(
-                        arrival, miss, least, entry, heard, gains, sets[u, :, 0], t0, t1, length, tol, need, best_s
-                    )
+                    s = p + _cell(arrival, miss, found, sets[u, :, 0], times, need, best_s, cell, *work)
                     if s > out[q, u, keep - 1, 0]:
-                        w = keep - 1
-                        while w > 0 and out[q, u, w - 1, 0] < s:
-                            out[q, u, w] = out[q, u, w - 1]
-                            w -= 1
-                        out[q, u, w, 0], out[q, u, w, 1] = s, best_s[0]
-                        out[q, u, w, 2] = la0 + (cell // nx + 0.5) * dla
-                        out[q, u, w, 3] = lo0 + (cell % nx + 0.5) * dlo
+                        z = keep - 1
+                        while z > 0 and out[q, u, z - 1, 0] < s:
+                            out[q, u, z] = out[q, u, z - 1]
+                            z -= 1
+                        out[q, u, z, 0], out[q, u, z, 1] = s, best_s[0]
+                        out[q, u, z, 2] = la0 + (cell // nx + 0.5) * dla
+                        out[q, u, z, 3] = lo0 + (cell % nx + 0.5) * dlo
     return out
 
 
@@ -565,12 +657,14 @@ def _solve_place(lat, lon, start, who, nd, track, obs, info, zargs, room):
 
 
 @njit(cache=True)
-def _nearby(lat, lon, L, nd, cls, reach, room):
-    """The stretches that come within `room` metres of being heard here."""
+def _nearby(lat, lon, first, last, L, nd, cls, reach, room):
+    """The stretches flown between two times that come within `room` metres of being heard here."""
     keep = np.empty(len(L), np.int64)
     n = 0
     cl = np.cos(lat) * EARTH_R
     for i in L:
+        if not first <= nd[0][i] <= last:
+            continue
         far = reach[cls[i]] + room
         if abs(nd[1][i] - lat) * EARTH_R <= far and abs(nd[2][i] - lon) * cl <= far:
             keep[n] = i
@@ -585,8 +679,8 @@ def refine(rows, near, legs, nd, track, cls, obs, info, ln, sound, match, hear, 
     out = np.full((len(rows), 11 + m), -np.inf)
     for q in prange(len(rows)):
         s, lat, lon = rows[q]
-        # Only planes that can matter to any place this row can move to: 3 times 6 steps of up to 600 m.
-        L = _nearby(lat, lon, legs[near[q, 0] : near[q, 1]], nd, cls, reach, 12000.0)
+        # Only planes that can matter wherever this row can move: 3 times 6 steps of up to 600 m and 8 s.
+        L = _nearby(lat, lon, s - 210, s + length + 180, legs[near[q, 0] : near[q, 1]], nd, cls, reach, 12000.0)
         args = (L, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs)
         best = -np.inf
         total, silent, who = judge(lat, lon, s, *args)
@@ -718,7 +812,11 @@ class Sky:
             if not len(tiles):
                 return [np.empty((0, 11 + len(passes)))] * len(which)
             size = ny * dla
-            first, own = _assign(tiles, size, legs, nd, self.cls, REACH, float(tiles[:, 0].min()))
+            mine = legs
+            if near is not None:
+                box = [np.abs(n.lat[legs] - x[0]) * EARTH_R < 2 * ZOOM + 30000 for x in near]
+                mine = legs[np.any(box, 0)]
+            first, own = _assign(tiles, size, mine, nd, self.cls, REACH, float(tiles[:, 0].min()))
             top = []
             most = np.array([polish if u == 0 else max(polish // 5, 50) for u in which])
             best = [np.empty(0)] * len(which)  # the scores that would be refined if the scan ended here
