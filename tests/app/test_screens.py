@@ -495,4 +495,4 @@ def test_jets_have_their_own_picture_and_boxes(page, tmp_path):
 
 def test_the_version_is_on_screen(page):
     page.wait_for_selector("#version:not(:empty)")
-    assert page.locator("#version").inner_text() == "Version 3"
+    assert page.locator("#version").inner_text() == "Version 3.1"

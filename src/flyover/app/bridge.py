@@ -107,7 +107,7 @@ class Bridge:
         states = [{"code": s["code"], "name": s["name"]} for s in inputs.states().values()]
         samples = [{"id": i, "title": self._read_sample(i)["title"]} for i in SAMPLES]
         return {
-            "version": __version__.split(".")[0],
+            "version": __version__.removesuffix(".0"),
             "states": states,
             "samples": samples,
             "has_audio": load_audio() is not None,

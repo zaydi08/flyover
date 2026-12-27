@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flyover"
-version = "3.0.0"
+version = "3.1.0"
 description = "Estimate where a recording was made from the aircraft in its background"
 readme = "README.md"
 license = "MIT"
