@@ -54,7 +54,7 @@ WIDE_POLISH = 5e-8  # best cells of the coarse grid looked at closely, per m2: 2
 # what a match needs before a place is named
 MAX_LUCK, MIN_PLANES, MAX_RADIUS = 0.01, 3, 10e3
 # With the sound of every plane around taken into account, fewer matched planes are enough if the score is high. On the
-# building recordings no wrong day scored over 5, and no wrong place on the right day over 8.
+# building recordings, start known to 2.5 minutes, no wrong day scored over 5 and no wrong place that day over 8.
 CHECKED_SCORE = {1: 10.0, 2: 9.0, 3: 7.0}  # planes matched: score needed
 FINE_GRID, ZOOM, ZOOM_PLACES = 400.0, 8e3, 3  # m, m around each, places looked at again after a coarse search
 SCATTER = 389  # a prime above any tile's cells per side: steps through all cells in a scattered order

@@ -29,7 +29,7 @@ SHUFFLES = 20
 LONG_H, LONG_SHUFFLES = 2, 8  # h of possible starts over which fewer copies are searched, to save time
 # A search this near, with a start known to 5 minutes, needs no more than everywhere.verdict() asks. A wider one gives
 # chance more places and times to match, so it is only called located with a score over WIDE_SCORE. On the building
-# recordings no wrong day scored over 5, near or over the whole US.
+# recordings no wrong day scored over 5 with a start known to 2.5 minutes. With only a date one reached 9.7.
 TESTED_KM = 50
 TESTED_S = 300
 WIDE_SCORE = 10.0

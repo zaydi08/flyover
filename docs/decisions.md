@@ -109,7 +109,7 @@ check. The idea of comparing exact curves with the sound is still the video's; t
   order, so each copy goes through every step. Before, copies had no sound to check.
 - **Naming a place** needs luck under 1%, 80% of the probability within 10 km, and a score of 7 with three planes matched,
   9 with two and 10 with one. A search wider than 50 km or ± 5 minutes needs 10. On the building recordings no wrong day
-  scored over 5.
+  scored over 5 with a start known to ± 2.5 minutes. With only a date one reached 9.7, but so did its rearranged copies.
 - **A long time span keeps more candidates per tile**, up to 150, because more chance matches come before the right one.
   Neighbouring cells that say the same count once.
 
@@ -120,6 +120,9 @@ Building recordings, 14 sites, start known to ± 2.5 minutes. The numbers above 
 | 1 hour | 50 km | 11 of 14 | 0 | 0 of 26 |
 | 15 minutes | 50 km | 8 of 50 | 0 | 0 of 94 |
 | 1 hour | contiguous US | 7 of 14 | 0 | 0 of 12 |
+
+With only a date and the whole US, six of these recordings were run: three on the right day, all named (27 to 535 m off), and
+three on a wrong day, none named.
 
 The scores needed were set after seeing these runs, so the counts are what the final rule gives on the same results. Errors
 were 11 m to 1.2 km.
