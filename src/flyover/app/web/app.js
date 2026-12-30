@@ -696,6 +696,10 @@ window.flyoverSmoke = async (path) => {
       await window.flyoverDrop(path);
       report.file = { seconds: gram.whole?.duration_s, notice: $('#notice').hidden ? null : $('#notice span').textContent };
       report.ok &&= !!gram.whole;
+      // Many planes measured at once, as "Add all" does. This once ended the app, and only on a Mac.
+      const { duration_s: end } = gram.whole, box = (i) => ({ id: `smoke${i}`, kind: 'jet', t_start_s: 5 + i / 2, t_end_s: Math.min(end, 50 + i / 2), f_low_hz: 950, f_high_hz: 2000 });
+      report.file.measured = (await Promise.all(Array.from({ length: 11 }, (_, i) => call('trace', box(i))))).filter((x) => x.trace).length;
+      report.ok &&= report.file.measured === 11;
     }
     return report;
   } catch (e) { return { ok: false, error: String(e) }; }

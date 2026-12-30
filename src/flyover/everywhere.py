@@ -26,6 +26,7 @@ from . import curves, listen
 from .places import distance
 from .terrain import elevation
 from .tracks import EARTH_R, MAX_GAP
+from .turns import in_turn
 
 C = 340.0
 KINDS = {"P": 0, "J": 1, "H": 2, "U": 3}
@@ -426,6 +427,7 @@ def _cell(arrival, miss, found, tca, times, need, best_s, cell, least, known, su
     return top
 
 
+@in_turn
 @njit(cache=True, parallel=True)
 def sweep(tiles, first, flights, dla, dlo, ny, nx, nd, track, cls, sets, info, ln, sound, match, hear, prior,
           t0, t1, length, gain, grid_m, quiet, keep, zargs, reach, floor):  # fmt: skip
@@ -569,6 +571,7 @@ def _around(lat, lon, start, length, L, nd, track, cls, reach, zargs):
     return out[:n]
 
 
+@in_turn
 @njit(cache=True, parallel=True)
 def passing(places, first, legs, nd, track, cls, reach, length, zargs, most):
     """Nodes where a plane passes closest to each place while it was recorded, -1 beyond the last."""
@@ -709,6 +712,7 @@ def _nearby(lat, lon, first, last, flights, nd, cls, reach, room):
     return keep[:n]
 
 
+@in_turn
 @njit(cache=True, parallel=True)
 def refine(rows, near, flights, nd, track, cls, obs, info, ln, sound, match, hear, length, half, gains, quiet, reach, zargs, grid_m):  # fmt: skip # noqa: E501
     """Polish starting points (start, lat, lon). Rows out: ln score, silence, lat, lon, start, cov (6), then nodes.

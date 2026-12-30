@@ -18,6 +18,7 @@ import numpy as np
 from numba import njit, prange
 from scipy.ndimage import uniform_filter1d
 
+from ..turns import in_turn
 from .spectrogram import add, stft_power
 
 STEP_S = 0.5
@@ -80,6 +81,7 @@ def _shapes():
     return shift, weight
 
 
+@in_turn
 @njit(parallel=True, cache=True, fastmath=True)
 def _scan(z, shift, weight):
     """How much all pitches agree along each curve: 1 for noise, more when bands follow it."""

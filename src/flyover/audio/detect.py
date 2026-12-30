@@ -15,6 +15,7 @@ import numpy as np
 from numba import njit, prange
 
 from ..physics import straight_flyby
+from ..turns import in_turn
 from .extract import AudioError
 from .measure import curve_to_event
 from .spectrogram import add, noise_floor, stft_power
@@ -88,6 +89,7 @@ def _shapes():
     return np.array(shift), np.array(strength), np.array(kind)
 
 
+@in_turn
 @njit(parallel=True, cache=True, fastmath=True)
 def _scan(snr, shift, gain, cost, need):
     """Best curve through every (closest time, pitch) and its score."""
