@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from functools import cached_property
 
 import numpy as np
 from scipy.signal import resample_poly
@@ -31,11 +30,25 @@ def _measures(curve: Curve) -> bool:
     return True
 
 
+class _once:
+    """A cached property that is worked out by one thread while the others wait for its answer."""
+
+    def __init__(self, work):
+        self.work, self.name = work, work.__name__
+
+    def __get__(self, session, owner=None):
+        with session._working:
+            if self.name not in session.__dict__:
+                session.__dict__[self.name] = self.work(session)
+            return session.__dict__[self.name]
+
+
 class AudioSession:
     def __init__(self, path):
         self.path = path
         self.recording = load(path)
         self._cuts, self._looking = None, threading.Lock()
+        self._working = threading.RLock()  # one piece of shared work can need another
 
     @property
     def duration_s(self) -> float:
@@ -48,7 +61,7 @@ class AudioSession:
                 self._cuts = _cuts.find_cuts(self.path, r.samples, r.rate, r.info)
         return self._cuts
 
-    @cached_property
+    @_once
     def _low(self) -> np.ndarray:
         r = self.recording
         if r.rate == LOW_RATE:
@@ -65,7 +78,7 @@ class AudioSession:
             out.append(y[skip : skip + n])
         return np.concatenate(out).astype(np.float32) if out else np.zeros(0, np.float32)
 
-    @cached_property
+    @_once
     def _lines(self) -> np.ndarray:
         return _spec.steady_lines(self._low, LOW_RATE)
 
@@ -181,16 +194,16 @@ class AudioSession:
             for n, (time, confidence, kind, box, _) in enumerate(found, 1)
         ]
 
-    @cached_property
+    @_once
     def _whines(self) -> list[_tones.Whine]:
         return _tones.find_whines(self.recording.samples, self.recording.rate)
 
-    @cached_property
+    @_once
     def _together(self) -> list[_together.Together]:
         r = self.recording
         return _together.find_together(r.samples, r.rate, z=self._tone_map)
 
-    @cached_property
+    @_once
     def _tone_map(self) -> np.ndarray | None:
         r = self.recording
         return _together.tone_map(r.samples, r.rate) if _together.can_look(r.samples, r.rate) else None

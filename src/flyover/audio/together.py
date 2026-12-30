@@ -18,6 +18,7 @@ from scipy.ndimage import uniform_filter1d
 from scipy.optimize import minimize
 
 from ..physics import C_STANDARD, straight_flyby
+from ..turns import in_turn
 from .spectrogram import CORES, add, stft_power
 from .trace import Curve
 
@@ -107,6 +108,7 @@ def _shapes():
     return shift.astype(np.int64), weight.astype(np.float32), kind
 
 
+@in_turn
 @njit(parallel=True, cache=True, fastmath=True)
 def _scan(z, shift, weight):
     """[time, shape]: the score of every possible pass, at every second step."""

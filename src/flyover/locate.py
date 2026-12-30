@@ -12,6 +12,7 @@ from . import search as se
 from .places import distance
 from .score import evidence, reference
 from .tracks import STEP, path_about
+from .turns import in_turn
 
 # How far real passes stray from the straight-pass fit (turns, climbs, wind), as a covariance of
 # (tca, v, ln d) for a typical pass. Measured on simulated passes from 23 and 24 December 2026,
@@ -80,6 +81,7 @@ def _frames(events):
     return tq, lf, np.array([len(e.t) for e in events]), sd
 
 
+@in_turn
 @njit(parallel=True, cache=True)
 def _exact(hyp, start, lat, lon, track, nd, tq, lf, nq, sd, lnk, ln_missing, zargs):
     """Exact-curve log evidence for each row of hyp (node per event, -1 = not in the data)."""

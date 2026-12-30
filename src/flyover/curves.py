@@ -12,6 +12,7 @@ from numba import njit, prange
 
 from .terrain import elevation
 from .tracks import EARTH_R, MAX_GAP
+from .turns import in_turn
 
 C = 340.0
 MODEL_SD = np.array(
@@ -146,6 +147,7 @@ def settle(lat, lon, start, who, lines, n, nd, vel, track, zargs, clock, steps=6
     return p, r, used, A
 
 
+@in_turn
 @njit(cache=True, parallel=True)
 def settle_all(rows, who, lines, n, nd, vel, track, zargs, clock, bad):
     """settle() for every row (lat, lon, start). Out: lat, lon, start, 6 of the covariance, then rms and share used."""

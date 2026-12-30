@@ -15,6 +15,7 @@ from .along import CRUISE, ROWS, away, collect, curve, nearest, paths, stretch
 from .audio.together import LOG_STEP, REACH_S, REACH_TAU, STEP_S
 from .terrain import elevation
 from .tracks import EARTH_R
+from .turns import in_turn
 
 C = 340.0
 OTHER = 200  # moments of the recording that say what is collected by chance
@@ -52,6 +53,7 @@ def _best(z, r0, count, shift, gain, tau):
     return top
 
 
+@in_turn
 @njit(cache=True, parallel=True)
 def by_chance(z):
     """What straight passes of each distance in FAR and speed in FAST collect at moments all over the recording."""
@@ -75,6 +77,7 @@ def by_chance(z):
     return out
 
 
+@in_turn
 @njit(cache=True, parallel=True)
 def _listen(z, first, path, zargs, places, who, chance):
     n, m = who.shape
