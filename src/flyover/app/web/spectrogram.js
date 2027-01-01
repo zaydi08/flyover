@@ -4,7 +4,7 @@ import { clock } from './bridge.js';
 const LEFT = 52, BOTTOM = 24, TOP = 8, HANDLE = 7, MIN_T = 3, MIN_F = 3;
 /** Pitches worth looking at, Hz. Jets are heard higher up than propeller planes. */
 export const BANDS = { propeller: [20, 1000], jet: [200, 5000] };
-const STOPS = [[0, 12, 18, 25], [0.35, 20, 48, 74], [0.6, 36, 110, 140], [0.8, 126, 196, 190], [1, 250, 246, 220]];
+const STOPS = [[0, 10, 26, 41], [0.35, 18, 50, 80], [0.6, 36, 106, 158], [0.8, 132, 192, 226], [1, 246, 251, 255]];
 const LUT = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {
   const x = i / 255, k = Math.max(1, STOPS.findIndex((p) => p[0] >= x));
@@ -41,6 +41,7 @@ export class Spectrogram {
     Object.assign(this, { canvas, overview, hooks, boxes: [], traces: {}, cuts: [], selected: null, whole: null, detail: null, cutMode: false, band: 'propeller', limits: {} });
     this.request = this.loading = 0; // the newest zoomed part, and the newest whole picture
     new ResizeObserver(() => this.draw()).observe(canvas);
+    for (const weight of [400, 700]) document.fonts.load(`${weight} 12px B612`).then(() => this.draw(), () => {}); // labels drawn before the font arrives
     canvas.addEventListener('pointerdown', (e) => this.down(e));
     canvas.addEventListener('pointermove', (e) => this.move(e));
     canvas.addEventListener('pointerup', (e) => this.up(e));
@@ -286,7 +287,7 @@ export class Spectrogram {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    ctx.font = '11px -apple-system, system-ui, sans-serif';
+    ctx.font = '11px B612, Verdana, sans-serif';
     return ctx;
   }
 
@@ -294,7 +295,7 @@ export class Spectrogram {
     if (!this.whole || !this.w) return;
     const g = this.prepare(this.canvas), { w, height } = this, bottom = height - BOTTOM;
     if (this.late) {
-      g.fillStyle = '#a9b8c6'; g.textAlign = 'center'; g.fillText('Loading the picture…', (LEFT + w) / 2, bottom / 2);
+      g.fillStyle = '#a5b9ca'; g.textAlign = 'center'; g.fillText('Loading the picture…', (LEFT + w) / 2, bottom / 2);
       return;
     }
     g.save();
@@ -316,7 +317,7 @@ export class Spectrogram {
     }
     g.restore();
 
-    g.fillStyle = '#a9b8c6'; g.textBaseline = 'middle'; g.textAlign = 'right';
+    g.fillStyle = '#a5b9ca'; g.textBaseline = 'middle'; g.textAlign = 'right';
     const df = step(this.f1 - this.f0, (bottom - TOP) * 1.6, [10, 20, 50, 100, 200, 500, 1000]);
     for (let f = Math.ceil(this.f0 / df) * df; f <= this.f1; f += df) {
       const y = this.y(f);
@@ -337,7 +338,7 @@ export class Spectrogram {
     const y0 = Math.min(this.y(b.f_high_hz), this.y(b.f_low_hz)), y1 = Math.max(this.y(b.f_high_hz), this.y(b.f_low_hz));
     const trace = this.traces[b.id];
     if (trace?.ok && !(this.drag?.box === b)) {
-      g.strokeStyle = '#ff9fd2'; g.lineWidth = 2; g.beginPath();
+      g.strokeStyle = '#ff8fcb'; g.lineWidth = 2; g.beginPath();
       trace.points.forEach(([t, f], i) => {
         const gap = i === 0 || t - trace.points[i - 1][0] > 3;
         g[gap ? 'moveTo' : 'lineTo'](this.x(t), this.y(f));
@@ -349,10 +350,10 @@ export class Spectrogram {
     g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]); g.globalAlpha = 1;
     const above = y0 - 18 >= TOP;
     g.fillStyle = '#fff'; g.fillRect(x0 - 1, above ? y0 - 18 : y0, 20, 18);
-    g.fillStyle = '#0c1219'; g.textAlign = 'center'; g.textBaseline = 'middle';
-    g.font = '600 12px -apple-system, system-ui, sans-serif';
+    g.fillStyle = '#0a1a29'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '700 12px B612, Verdana, sans-serif';
     g.fillText(b.flyover, x0 + 9, above ? y0 - 9 : y0 + 9);
-    g.font = '11px -apple-system, system-ui, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+    g.font = '11px B612, Verdana, sans-serif'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
     if (chosen) for (const x of [x0, x1]) for (const y of [y0, y1]) { g.fillStyle = '#fff'; g.fillRect(x - 3.5, y - 3.5, 7, 7); }
   }
 
@@ -360,7 +361,7 @@ export class Spectrogram {
     const g = this.prepare(this.overview), w = this.overview.clientWidth, height = this.overview.clientHeight;
     const x = (t) => LEFT + (t / this.duration) * (w - LEFT);
     g.globalAlpha = 0.75; g.drawImage(this.whole.image, LEFT, 0, w - LEFT, height); g.globalAlpha = 1;
-    g.fillStyle = 'rgb(12 18 25 / .65)';
+    g.fillStyle = 'rgb(10 26 41 / .65)';
     g.fillRect(LEFT, 0, x(this.t0) - LEFT, height); g.fillRect(x(this.t1), 0, w - x(this.t1), height);
     g.strokeStyle = '#fff'; g.strokeRect(x(this.t0) + 0.5, 0.5, x(this.t1) - x(this.t0) - 1, height - 1);
   }

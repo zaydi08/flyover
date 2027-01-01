@@ -64,8 +64,18 @@ def run_app(smoke=False, smoke_file=None):
             answered.set()
 
         answered = threading.Event()
-        window.evaluate_js(f"window.flyoverSmoke({json.dumps(smoke_file)})", finish)
-        answered.wait(60)
+        # The window can report that it loaded before the page's script has run, so wait for the script.
+        walk = f"window.flyoverSmoke ? done(window.flyoverSmoke({json.dumps(smoke_file)})) : setTimeout(go, 100)"
+        window.evaluate_js(f"new Promise((done) => {{ const go = () => {{ {walk}; }}; go(); }})", finish)
+        if not answered.wait(60):
+            told = threading.Event()
+
+            def tell(step):
+                report["stuck_at"] = step
+                told.set()
+
+            window.evaluate_js("Promise.resolve(window.flyoverSmokeStep ?? 'the page script')", tell)
+            told.wait(5)
         outcome.update(report)
         time.sleep(float(os.environ.get("FLYOVER_SMOKE_HOLD", 0)))  # leaves time for a screenshot
         window.destroy()

@@ -620,13 +620,13 @@ function chancePlot({ score, wrong_date_scores: wrong }) {
   const dots = wrong.map((v) => {
     const k = Math.round(x(v) / 6), n = heights.get(k) ?? 0;
     heights.set(k, n + 1);
-    return s('circle', { cx: k * 6, cy: 58 - n * 6, r: 2.5, fill: 'var(--measured)' });
+    return s('circle', { cx: k * 6, cy: 58 - n * 6, r: 2.5, fill: 'var(--muted)' });
   });
   const X = x(score), end = X > W / 2;
   const top = Math.min(14, 50 - Math.max(...heights.values()) * 6);
   return s('svg', { viewBox: `0 ${top - 14} ${W} ${94 - top}`, role: 'img', 'aria-label': `This match scored ${score}; the chance runs reached at most ${Math.max(...wrong)}.` },
     dots, s('line', { x1: 0, x2: W, y1: 62, y2: 62, stroke: 'var(--line)' }),
-    s('line', { x1: X, x2: X, y1: top, y2: 62, stroke: 'var(--accent)', 'stroke-width': 2 }),
+    s('line', { x1: X, x2: X, y1: top, y2: 62, stroke: 'var(--found)', 'stroke-width': 2 }),
     s('text', { x: X + (end ? -6 : 6), y: top + 4, 'text-anchor': end ? 'end' : 'start' }, 'This match'),
     s('text', { x: 0, y: 76 }, 'Worse fit'), s('text', { x: W, y: 76, 'text-anchor': 'end' }, 'Better fit'));
 }
@@ -652,8 +652,8 @@ function curvePlot(measured, predicted) {
   const tip = s('title', {}, '');
   const svg = s('svg', { viewBox: `0 0 ${W} ${H + 16}`, role: 'img', 'aria-label': `Pitch falling from ${Math.round(f1)} to ${Math.round(f0)} hertz` },
     s('line', { x1: L, x2: W, y1: H, y2: H, stroke: 'var(--line)' }), label(f1, 11), label(f0, H - 2), s('text', { x: L - 6, y: H / 2 + 4, 'text-anchor': 'end' }, 'Hz'),
-    measured.map(([t, f]) => s('circle', { cx: x(t).toFixed(1), cy: y(f).toFixed(1), r: 1.6, fill: 'var(--measured)' })),
-    predicted ? s('polyline', { points: predicted.map(([t, f]) => `${x(t).toFixed(1)},${y(f).toFixed(1)}`).join(' '), fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'stroke-linejoin': 'round' }) : [],
+    measured.map(([t, f]) => s('circle', { cx: x(t).toFixed(1), cy: y(f).toFixed(1), r: 2.8, fill: 'var(--measured)' })),
+    predicted ? s('polyline', { points: predicted.map(([t, f]) => `${x(t).toFixed(1)},${y(f).toFixed(1)}`).join(' '), fill: 'none', stroke: 'var(--found)', 'stroke-width': 1.75, 'stroke-linejoin': 'round' }) : [],
     s('text', { x: L, y: H + 13 }, clock(t0)), s('text', { x: W, y: H + 13, 'text-anchor': 'end' }, clock(t1)), tip);
   svg.addEventListener('pointermove', (e) => {
     const r = svg.getBoundingClientRect(), t = t0 + (((e.clientX - r.left) / r.width) * W - L) / (W - L - 4) * (t1 - t0);
@@ -678,25 +678,34 @@ const started = call('start').then((info) => {
 
 /** Used by the packaged app's self-test: walk a sample to its result and report what is on screen. */
 window.flyoverSmoke = async (path) => {
+  const at = (step) => { window.flyoverSmokeStep = step; }; // says where a walk that never ends got stuck
   try {
+    at('start');
     const info = await started;
+    at('sample');
     await openSample(info.samples[0].id);
+    at('search');
     await locate();
     const view = maps['result-map'];
+    at('map');
     await view.ready;
+    at('map tiles');
     await new Promise((resolve) => { if (view.map.loaded()) resolve(); else { view.map.once('idle', resolve); setTimeout(resolve, 15000); } });
+    at('map picture');
     const drawn = await view.inspect(), pins = document.querySelectorAll('.pin').length;
     const report = {
       ok: !$('#result').hidden && $('#notice').hidden && pins > 0 && !!gram.whole && drawn.colors > 2, // an answer known to 100 m is one dark square on a plain map
       heading: $('#findings h2')?.textContent, pins, streetMap: view.street, map: drawn,
     };
     if (path) { // then open a real file, which needs the audio tools
+      at('file');
       gram.whole = null;
       $('#permission').checked = true;
       await window.flyoverDrop(path);
       report.file = { seconds: gram.whole?.duration_s, notice: $('#notice').hidden ? null : $('#notice span').textContent };
       report.ok &&= !!gram.whole;
       // Many planes measured at once, as "Add all" does. This once ended the app, and only on a Mac.
+      at('measuring');
       const { duration_s: end } = gram.whole, box = (i) => ({ id: `smoke${i}`, kind: 'jet', t_start_s: 5 + i / 2, t_end_s: Math.min(end, 50 + i / 2), f_low_hz: 950, f_high_hz: 2000 });
       report.file.measured = (await Promise.all(Array.from({ length: 11 }, (_, i) => call('trace', box(i))))).filter((x) => x.trace).length;
       report.ok &&= report.file.measured === 11;
