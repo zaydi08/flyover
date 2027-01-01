@@ -65,7 +65,10 @@ def run_app(smoke=False, smoke_file=None):
 
         answered = threading.Event()
         window.evaluate_js(f"window.flyoverSmoke({json.dumps(smoke_file)})", finish)
-        answered.wait(60)
+        if not answered.wait(60):
+            told = threading.Event()
+            window.evaluate_js("Promise.resolve(window.flyoverSmokeStep)", lambda step: (report.update(stuck_at=step), told.set()))
+            told.wait(5)
         outcome.update(report)
         time.sleep(float(os.environ.get("FLYOVER_SMOKE_HOLD", 0)))  # leaves time for a screenshot
         window.destroy()

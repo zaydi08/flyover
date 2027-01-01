@@ -678,25 +678,34 @@ const started = call('start').then((info) => {
 
 /** Used by the packaged app's self-test: walk a sample to its result and report what is on screen. */
 window.flyoverSmoke = async (path) => {
+  const at = (step) => { window.flyoverSmokeStep = step; }; // says where a walk that never ends got stuck
   try {
+    at('start');
     const info = await started;
+    at('sample');
     await openSample(info.samples[0].id);
+    at('search');
     await locate();
     const view = maps['result-map'];
+    at('map');
     await view.ready;
+    at('map tiles');
     await new Promise((resolve) => { if (view.map.loaded()) resolve(); else { view.map.once('idle', resolve); setTimeout(resolve, 15000); } });
+    at('map picture');
     const drawn = await view.inspect(), pins = document.querySelectorAll('.pin').length;
     const report = {
       ok: !$('#result').hidden && $('#notice').hidden && pins > 0 && !!gram.whole && drawn.colors > 2, // an answer known to 100 m is one dark square on a plain map
       heading: $('#findings h2')?.textContent, pins, streetMap: view.street, map: drawn,
     };
     if (path) { // then open a real file, which needs the audio tools
+      at('file');
       gram.whole = null;
       $('#permission').checked = true;
       await window.flyoverDrop(path);
       report.file = { seconds: gram.whole?.duration_s, notice: $('#notice').hidden ? null : $('#notice span').textContent };
       report.ok &&= !!gram.whole;
       // Many planes measured at once, as "Add all" does. This once ended the app, and only on a Mac.
+      at('measuring');
       const { duration_s: end } = gram.whole, box = (i) => ({ id: `smoke${i}`, kind: 'jet', t_start_s: 5 + i / 2, t_end_s: Math.min(end, 50 + i / 2), f_low_hz: 950, f_high_hz: 2000 });
       report.file.measured = (await Promise.all(Array.from({ length: 11 }, (_, i) => call('trace', box(i))))).filter((x) => x.trace).length;
       report.ok &&= report.file.measured === 11;

@@ -50,7 +50,8 @@ jobs:
           ls "$PWD"/home/compiled/ready-*
           for i in 1 2; do FLYOVER_HOME="$PWD/home" dist/Flyover.app/Contents/MacOS/Flyover --search tests/data/search.json; done
       # A small copy in the log, so the look of a build can be checked without downloading it.
-      - run: test ! -f window.png || (sips -Z 1300 -s format jpeg -s formatOptions 45 window.png --out small.jpg >/dev/null; echo "JPEG $(base64 -i small.jpg)")
+      - if: always()
+        run: test ! -f window.png || (sips -Z 1300 -s format jpeg -s formatOptions 45 window.png --out small.jpg >/dev/null; echo "JPEG $(base64 -i small.jpg)")
       # GitHub's Macs cannot show WebGL in a window, so the map is blank in window.png. This is what it drew.
       - run: echo "MAP $(base64 -i map.jpg)"
       - run: ditto -c -k --keepParent dist/Flyover.app Flyover-mac.zip && ls -lh Flyover-mac.zip
