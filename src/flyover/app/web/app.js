@@ -620,13 +620,13 @@ function chancePlot({ score, wrong_date_scores: wrong }) {
   const dots = wrong.map((v) => {
     const k = Math.round(x(v) / 6), n = heights.get(k) ?? 0;
     heights.set(k, n + 1);
-    return s('circle', { cx: k * 6, cy: 58 - n * 6, r: 2.5, fill: 'var(--measured)' });
+    return s('circle', { cx: k * 6, cy: 58 - n * 6, r: 2.5, fill: 'var(--muted)' });
   });
   const X = x(score), end = X > W / 2;
   const top = Math.min(14, 50 - Math.max(...heights.values()) * 6);
   return s('svg', { viewBox: `0 ${top - 14} ${W} ${94 - top}`, role: 'img', 'aria-label': `This match scored ${score}; the chance runs reached at most ${Math.max(...wrong)}.` },
     dots, s('line', { x1: 0, x2: W, y1: 62, y2: 62, stroke: 'var(--line)' }),
-    s('line', { x1: X, x2: X, y1: top, y2: 62, stroke: 'var(--accent)', 'stroke-width': 2 }),
+    s('line', { x1: X, x2: X, y1: top, y2: 62, stroke: 'var(--found)', 'stroke-width': 2 }),
     s('text', { x: X + (end ? -6 : 6), y: top + 4, 'text-anchor': end ? 'end' : 'start' }, 'This match'),
     s('text', { x: 0, y: 76 }, 'Worse fit'), s('text', { x: W, y: 76, 'text-anchor': 'end' }, 'Better fit'));
 }
@@ -652,8 +652,8 @@ function curvePlot(measured, predicted) {
   const tip = s('title', {}, '');
   const svg = s('svg', { viewBox: `0 0 ${W} ${H + 16}`, role: 'img', 'aria-label': `Pitch falling from ${Math.round(f1)} to ${Math.round(f0)} hertz` },
     s('line', { x1: L, x2: W, y1: H, y2: H, stroke: 'var(--line)' }), label(f1, 11), label(f0, H - 2), s('text', { x: L - 6, y: H / 2 + 4, 'text-anchor': 'end' }, 'Hz'),
-    measured.map(([t, f]) => s('circle', { cx: x(t).toFixed(1), cy: y(f).toFixed(1), r: 1.6, fill: 'var(--measured)' })),
-    predicted ? s('polyline', { points: predicted.map(([t, f]) => `${x(t).toFixed(1)},${y(f).toFixed(1)}`).join(' '), fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'stroke-linejoin': 'round' }) : [],
+    measured.map(([t, f]) => s('circle', { cx: x(t).toFixed(1), cy: y(f).toFixed(1), r: 2.8, fill: 'var(--measured)' })),
+    predicted ? s('polyline', { points: predicted.map(([t, f]) => `${x(t).toFixed(1)},${y(f).toFixed(1)}`).join(' '), fill: 'none', stroke: 'var(--found)', 'stroke-width': 1.75, 'stroke-linejoin': 'round' }) : [],
     s('text', { x: L, y: H + 13 }, clock(t0)), s('text', { x: W, y: H + 13, 'text-anchor': 'end' }, clock(t1)), tip);
   svg.addEventListener('pointermove', (e) => {
     const r = svg.getBoundingClientRect(), t = t0 + (((e.clientX - r.left) / r.width) * W - L) / (W - L - 4) * (t1 - t0);

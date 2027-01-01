@@ -15,12 +15,17 @@ async function streetStyle() {
   const url = `https://tiles.openfreemap.org/styles/${dark.matches ? 'dark' : 'positron'}`;
   const r = await fetch(url, { signal: AbortSignal.timeout(6000) });
   if (!r.ok) throw new Error(`map ${r.status}`);
-  return r.json();
+  const style = await r.json(), [sea, land] = dark.matches ? ['#0b2338', '#142838'] : ['#c5dcec', '#f6f8f3'];
+  for (const layer of style.layers) { // the street map in the app's own colors
+    if (layer.type === 'background') layer.paint = { ...layer.paint, 'background-color': land };
+    if (layer.type === 'fill' && layer['source-layer'] === 'water') layer.paint = { ...layer.paint, 'fill-color': sea };
+  }
+  return style;
 }
 
 async function outlineStyle() {
   const states = Object.values(await allShapes()).flat().map((p) => polygon(p));
-  const [sea, land, line] = dark.matches ? ['#12161b', '#1f262e', '#3d4854'] : ['#e3e9ed', '#fafbfb', '#b9c3cc'];
+  const [sea, land, line] = dark.matches ? ['#0b2338', '#1a2f40', '#47637a'] : ['#c5dcec', '#f6f8f3', '#93aabd'];
   return {
     version: 8,
     sources: { states: { type: 'geojson', data: collection(states), attribution: 'State outlines: US Census Bureau' } },
@@ -132,8 +137,8 @@ export class FlyoverMap {
           return polygon([[[lon - dx, lat - dy], [lon + dx, lat - dy], [lon + dx, lat + dy], [lon - dx, lat + dy], [lon - dx, lat - dy]]], { p, level });
         });
         const points = cells.map(([lat, lon, p, level]) => ({ type: 'Feature', properties: { p, level }, geometry: { type: 'Point', coordinates: [lon, lat] } }));
-        const ramp = dark.matches ? ['#55203f', '#a83c7c', '#e283bb', '#ffe0f0'] : ['#f2c3dc', '#d668a4', '#a0236f', '#560a39'];
-        const clear = dark.matches ? 'rgba(85,32,63,0)' : 'rgba(242,195,220,0)', radius = 22;
+        const ramp = dark.matches ? ['#6b2650', '#b5447f', '#f08cc4', '#ffe6f3'] : ['#f2c3dc', '#d668a4', '#a0236f', '#560a39'];
+        const clear = dark.matches ? 'rgba(107,38,80,0)' : 'rgba(242,195,220,0)', radius = 22;
         map.addSource('heat', { type: 'geojson', data: collection(points) });
         map.addSource('cells', { type: 'geojson', data: collection(squares) });
         // Zoomed out, single cells are too small to see, so belief is drawn as a smooth glow.

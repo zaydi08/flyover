@@ -24,20 +24,21 @@
 <main>
 <div id="notice" role="alert" hidden><span></span><button type="button" class="plain">Dismiss</button></div>
 
-<section id="recording" class="screen narrow">
+<section id="recording" class="screen">
   <h2>Find where a recording was made</h2>
   <p class="lead">Flyover listens for planes in the background and compares them with past flight tracks.</p>
   <p id="expect"><b>Most recordings get no answer.</b> In a test at seven new places, with the start known to 2.5 minutes and a 50 km area, it named 2 of 7 from three hours of sound and 1 of 21 from single hours, none wrongly. What helps: hours of sound made outdoors near an airport, a rough area, and the exact start time. Phones set their clock themselves, but the clock of a camera or recorder can be minutes off.</p>
   <label class="check" id="permission-row"><input type="checkbox" id="permission">
     <span>I made this recording or have permission to analyze it.</span></label>
   <div id="drop">
+    <svg viewBox="0 0 600 230" preserveAspectRatio="none" aria-hidden="true"><path d="M0 14C150 14 210 20 290 76S430 132 600 132"/><path d="M0 52C150 52 210 58 290 114S430 170 600 170"/><path d="M0 96C150 96 210 102 290 158S430 214 600 214"/></svg>
     <p>Drop a video or audio file here</p>
     <button type="button" id="choose" class="primary" disabled>Choose a file</button>
     <p id="opening" role="status"></p>
     <small>It stays on this computer. Flyover reads it in place and keeps no copy.</small>
   </div>
-  <h3>Or open a sample</h3>
-  <ul id="samples"></ul>
+  <div class="samples"><h3>Or open a sample</h3>
+    <ul id="samples"></ul></div>
 </section>
 
 <section id="hints" class="screen split" hidden>
